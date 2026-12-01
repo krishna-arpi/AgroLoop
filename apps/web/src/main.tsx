@@ -17,6 +17,7 @@ export const API = configuredApiUrl
 type Language = "en" | "hi";
 type AppRole = "FARMER" | "HUB_OPERATOR" | "INDUSTRIAL_BUYER" | "ADMIN";
 type SessionUser = { id: string; email: string; role: AppRole; name?: string; verified?: string };
+type NotificationItem = { id: string; title: string; body: string; createdAt: string };
 const SHOW_DEMO_ACCOUNTS = import.meta.env.DEV
   ? import.meta.env.VITE_DEMO_MODE !== "false"
   : import.meta.env.VITE_DEMO_MODE === "true";
@@ -584,10 +585,25 @@ function Layout({ children }: { children: React.ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notificationError, setNotificationError] = useState("");
   const [logoutError, setLogoutError] = useState("");
   const { language, setLanguage } = useContext(LanguageContext);
   const { me } = useMe();
   const navigate = useNavigate();
+  useEffect(() => {
+    if (!me || (me.role !== "ADMIN" && me.role !== "HUB_OPERATOR")) {
+      setNotifications([]);
+      setNotificationError("");
+      return;
+    }
+    api("/notifications")
+      .then(rows => {
+        setNotifications(rows);
+        setNotificationError("");
+      })
+      .catch(caught => setNotificationError(caught instanceof Error ? caught.message : "Could not load notifications"));
+  }, [me?.id, me?.role]);
   const navItems = me ? [
     { label: "Research", to: "/research", roles: ["FARMER", "INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"] },
     { label: "Materials", to: "/data", roles: ["FARMER", "INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"] },
@@ -622,7 +638,7 @@ function Layout({ children }: { children: React.ReactNode }) {
     </nav>
     <div className="header-actions">
       {me && <span className="role-badge">{t(me.role.replaceAll("_", " "))}</span>}
-      {me && <div className="header-popover-wrap"><button className="icon-button" type="button" aria-label={t("Notifications")} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen(value => !value)}>🔔</button>{notificationsOpen && <div className="header-popover" role="status">{t("No new notifications")}</div>}</div>}
+      {me && <div className="header-popover-wrap"><button className="icon-button" type="button" aria-label={t("Notifications")} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen(value => !value)}>🔔</button>{notificationsOpen && <div className="header-popover notification-popover" role="status">{notificationError ? <p className="error">{t(notificationError)}</p> : notifications.length ? notifications.map(notification => <article className="notification-item" key={notification.id}><strong>{t(notification.title)}</strong><p>{t(notification.body)}</p><small>{new Date(notification.createdAt).toLocaleString(language === "hi" ? "hi-IN" : "en-IN")}</small></article>) : <p>{t("No new notifications")}</p>}</div>}</div>}
       <button className="language-button" type="button" onClick={() => setLanguage(language === "en" ? "hi" : "en")} aria-label={language === "en" ? "Switch to Hindi" : "हिंदी में बदलें"}>{language === "en" ? "English / हिन्दी" : "हिन्दी / English"}</button>
       <button className="icon-button" type="button" onClick={() => setDark(value => !value)} aria-label={t("Toggle dark mode")}>{dark ? "☀" : "◐"}</button>
       {me && <div className="header-popover-wrap"><button className="avatar-button" type="button" aria-label={t("User menu")} aria-expanded={profileOpen} onClick={() => setProfileOpen(value => !value)}>{(me.name || me.email).slice(0, 1).toUpperCase()}</button>{profileOpen && <div className="header-popover user-popover"><strong>{me.name || me.role.replaceAll("_", " ")}</strong><span>{me.email}</span><Link to={me.role === "FARMER" ? "/farmer" : me.role === "INDUSTRIAL_BUYER" ? "/buyer" : me.role === "ADMIN" ? "/admin" : "/hub"} onClick={() => setProfileOpen(false)}>{t("Profile")}</Link><button type="button" onClick={logout}>{t("Sign out")}</button>{logoutError && <small className="error">{t(logoutError)}</small>}</div>}</div>}
@@ -688,7 +704,7 @@ function Research() {
     ["Corn cobs", "4,050", "6,480", "30.8%", "High mechanical-strength target"],
   ];
   return <Layout><main className="research-page">
-    <section className="research-hero"><div><p className="eyebrow">{t("Institutional research framework")}</p><h1>{t("A circular platform for residue valorization")}</h1><p>{t("AgroLoop studies how decentralized thermochemical conversion and a traceable three-sided marketplace can reduce open-burning pressure while supplying engineered industrial fuel.")}</p></div><aside className="research-summary"><span>{t("3 research objectives")}</span><span>{t("5 tonne/day reference hub")}</span><span>{t("350–500°C calibration range")}</span></aside></section>
+    <section className="research-hero"><div><p className="eyebrow">{t("Institutional research framework")}</p><h1 className="project-title">{t("A circular platform for residue valorization")}</h1><p>{t("AgroLoop studies how decentralized thermochemical conversion and a traceable three-sided marketplace can reduce open-burning pressure while supplying engineered industrial fuel.")}</p></div><aside className="research-summary"><span>{t("3 research objectives")}</span><span>{t("5 tonne/day reference hub")}</span><span>{t("350–500°C calibration range")}</span></aside></section>
 
     <nav className="research-nav" aria-label={t("Research page sections")}><a href="#context">{t("Context")}</a><a href="#objectives">{t("Objectives")}</a><a href="#methodology">{t("Methodology")}</a><a href="#data">{t("Data")}</a><a href="#economics">{t("Economics")}</a><a href="#literature">{t("Literature")}</a><a href="#sdgs">{t("SDGs")}</a></nav>
 
@@ -1029,10 +1045,10 @@ function Buyer() {
     ]).then(([l,o,s])=>{setLots(l);setOrders(o);setSales(s.rows ?? [])}).catch(e=>setMsg(t(e.message)));
   }
   useEffect(load,[]);
-  async function enquiry(code:string){try{await api("/buyer/enquiries",{method:"POST",body:JSON.stringify({lotCode:code,message:"Buyer request for quotation"})});setMsg("RFQ sent");load()}catch(e:any){setMsg(t(e.message))}}
+  async function enquiry(code:string, quantityKg?:number){try{await api("/buyer/enquiries",{method:"POST",body:JSON.stringify({lotCode:code,message:"Buyer request for quotation",...(quantityKg===undefined?{}:{quantityKg})})});setMsg("RFQ sent");load();return true}catch(e:any){setMsg(t(e.message));return false}}
   const selectedLot = lots.find((lot:any)=>lot.id===request.lotId);
   const estimatedAmount = selectedLot ? Number(request.quantityKg||0)/1000*Number(selectedLot.pricePerT||0) : 0;
-  async function createRequest(e:React.FormEvent){e.preventDefault();if(!selectedLot){setMsg(t("Select an available product"));return;}try{await enquiry(selectedLot.code);setMsg(`${t("Request submitted. Estimated purchase value: ₹")}${estimatedAmount.toLocaleString("en-IN")}`)}catch(e:any){setMsg(t(e.message))}}
+  async function createRequest(e:React.FormEvent){e.preventDefault();if(!selectedLot){setMsg(t("Select an available product"));return;}if(await enquiry(selectedLot.code,Number(request.quantityKg)))setMsg(`${t("Request submitted. Estimated purchase value: ₹")}${estimatedAmount.toLocaleString("en-IN")}`)}
   return <main className="page"><h1>{t("Industrial buyer portal")}</h1>{msg&&<p className="notice">{t(msg)}</p>}{me?.role === "INDUSTRIAL_BUYER" && <section className="panel buyer-request"><h2>{t("Request a product quantity")}</h2><form onSubmit={createRequest}><div className="grid-three"><label>{t("Product lot")}<select value={request.lotId} onChange={e=>setRequest({...request,lotId:e.target.value})} required><option value="">{t("Select product")}</option>{lots.map((lot:any)=><option key={lot.id} value={lot.id}>{lot.code} {" "}{t("—")}{" "}{t(lot.productType==="PYROLIGNEOUS_ACID"?"Pyroligneous acid":"Bio-coal")}</option>)}</select></label><label>{t("Quantity")}<select name="unit" disabled><option>{t("kg / litres")}</option></select></label><label>{t("Required quantity")}<input type="number" min="1" value={request.quantityKg} onChange={e=>setRequest({...request,quantityKg:e.target.value})} required/></label></div>{selectedLot&&<div className="request-estimate"><span>{t("Listed rate: ₹")}{selectedLot.pricePerT.toLocaleString("en-IN")} {" "}{t("per tonne")}</span><strong>{t("Indicative value: ₹")}{estimatedAmount.toLocaleString("en-IN")}</strong><small>{t("Final price and taxes are confirmed by the hub after review.")}</small></div>}<button className="button">{t("Submit purchase request")}</button></form></section>}<section className="grid-three cards">{lots.map(l=><article key={l.id}><h2>{l.code}</h2><p>{l.quantityKg} {" "}{t("kg · ₹")}{l.pricePerT}{t("/t")}</p>{me?.role === "INDUSTRIAL_BUYER" && <button className="button" onClick={()=>enquiry(l.code)}>{t("Send RFQ")}</button>}</article>)}</section><section className="panel"><h2>{t("Orders")}</h2>{orders.length?<table><thead><tr><th>{t("Lot")}</th><th>{t("Status")}</th></tr></thead><tbody>{orders.map(o=><tr key={o.id}><td>{o.lot?.code}</td><td><span className={`status-badge status-${String(o.status).toLowerCase()}`}>{t(o.status)}</span></td></tr>)}</tbody></table>:<p>{t("No orders yet.")}</p>}</section><section className="panel"><h2>{t("Invoices and balance")}</h2>{sales.length?<table><thead><tr><th>{t("Invoice")}</th><th>{t("Status")}</th><th>{t("Balance due")}</th><th>{t("Document")}</th></tr></thead><tbody>{sales.map(sale=><tr key={sale.id}><td>{sale.saleNo}</td><td>{t(sale.paymentStatus)}</td><td>₹{(sale.balanceDuePaisa/100).toLocaleString("en-IN")}</td><td><a href={`${API}/sales/${sale.id}/invoice`} target="_blank" rel="noreferrer">{t("Open invoice")}</a></td></tr>)}</tbody></table>:<p>{t("No invoices yet.")}</p>}</section></main>;
 }
 

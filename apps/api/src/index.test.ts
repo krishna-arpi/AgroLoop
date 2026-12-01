@@ -2,7 +2,7 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 import jwt from "jsonwebtoken";
 import { app } from "./index.js";
-import { purchaseCalculations, saleCalculations } from "./index.js";
+import { farmerProfileSchema, purchaseCalculations, saleCalculations } from "./index.js";
 
 function roleCookie(role: string) {
   const secret = process.env.JWT_ACCESS_SECRET ?? "agroloop-development-access-secret";
@@ -76,6 +76,7 @@ describe("Ledger calculations", () => {
       loadingCostPaisa: 10000,
       taxPercent: 5,
     });
+
     expect(result.netWeightKg).toBe(900);
     expect(result.moistureDeductionKg).toBe(45);
     expect(result.payableWeightKg).toBe(855);
@@ -99,5 +100,36 @@ describe("Ledger calculations", () => {
     const first = 40000;
     const second = 35000;
     expect(netPayablePaisa - first - second).toBe(25000);
+  });
+});
+
+describe("Farmer profile validation", () => {
+  it("accepts string form values and treats a blank optional area as omitted", () => {
+    const result = farmerProfileSchema.safeParse({
+      name: "Asha Farmer",
+      village: "Rampur",
+      district: "Sehore",
+      state: "Madhya Pradesh",
+      landArea: "",
+      fpoName: "",
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.landArea).toBeUndefined();
+    }
+  });
+
+  it("coerces a populated land area and rejects negative values", () => {
+    const profile = {
+      name: "Asha Farmer",
+      village: "Rampur",
+      district: "Sehore",
+      state: "Madhya Pradesh",
+      landArea: "2.5",
+    };
+
+    expect(farmerProfileSchema.parse(profile).landArea).toBe(2.5);
+    expect(farmerProfileSchema.safeParse({ ...profile, landArea: "-1" }).success).toBe(false);
   });
 });

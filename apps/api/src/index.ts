@@ -9,7 +9,7 @@ import jwt from "jsonwebtoken";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { extname, join } from "node:path";
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import swaggerUi from "swagger-ui-express";
 import { z } from "zod";
 import pino from "pino";
@@ -83,6 +83,17 @@ function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunction) {
 
 async function audit(actorId: string | null, action: string, entity: string, entityId: string, before: unknown, after: unknown) {
   await prisma.auditLog.create({ data: { actorId, action, entity, entityId, before: before as never, after: after as never } });
+}
+
+async function notifyOperations(tx: Prisma.TransactionClient, title: string, body: string) {
+  const recipients = await tx.user.findMany({
+    where: { role: { in: ["ADMIN", "HUB_OPERATOR"] }, deletedAt: null },
+    select: { id: true },
+  });
+  if (recipients.length === 0) return;
+  await tx.notification.createMany({
+    data: recipients.map(({ id }) => ({ userId: id, title, body })),
+  });
 }
 
 function rupeesToPaisa(value: number) { return Math.round(value * 100); }
@@ -350,8 +361,22 @@ app.get("/api/v1/farmer/profile", optionalAuth, async (req: AuthedRequest, res) 
   const profile = await prisma.farmerProfile.findUnique({ where: { userId: req.user!.role === "FARMER" ? req.user!.id : String(req.query.userId ?? "") } });
   res.json(profile);
 });
+const optionalProfileNumber = z.preprocess(
+  value => value === "" || value === null ? undefined : value,
+  z.coerce.number().optional(),
+);
+export const farmerProfileSchema = z.object({
+  name: z.string().trim().min(2),
+  village: z.string().trim().min(1),
+  district: z.string().trim().min(1),
+  state: z.string().trim().min(1),
+  landArea: optionalProfileNumber.refine(value => value === undefined || value >= 0),
+  fpoName: z.string().optional(),
+  latitude: optionalProfileNumber,
+  longitude: optionalProfileNumber,
+});
 app.put("/api/v1/farmer/profile", optionalAuth, async (req: AuthedRequest, res) => {
-  const parsed = z.object({ name: z.string().min(2), village: z.string(), district: z.string(), state: z.string(), landArea: z.number().nonnegative().optional(), fpoName: z.string().optional(), latitude: z.number().optional(), longitude: z.number().optional() }).safeParse(req.body);
+  const parsed = farmerProfileSchema.safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid profile");
   const profile = await prisma.farmerProfile.upsert({ where: { userId: req.user!.id }, create: { userId: req.user!.id, ...parsed.data }, update: parsed.data });
   res.json(profile);
@@ -371,7 +396,11 @@ app.post("/api/v1/farmer/listings", optionalAuth, upload.array("photos", 5), asy
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid listing", parsed.error.flatten());
   const profile = await prisma.farmerProfile.findUnique({ where: { userId: req.user!.id } });
   if (!profile) return error(res, 400, "PROFILE_REQUIRED", "Create a farmer profile first");
-  const listing = await prisma.residueListing.create({ data: { ...parsed.data, farmerId: profile.id } });
+  const listing = await prisma.$transaction(async tx => {
+    const created = await tx.residueListing.create({ data: { ...parsed.data, farmerId: profile.id } });
+    await notifyOperations(tx, "New farmer sale request", `${profile.name} listed ${parsed.data.quantityT} tonnes of residue for sale.`);
+    return created;
+  });
   res.status(201).json(listing);
 });
 
@@ -392,10 +421,17 @@ app.post("/api/v1/farmer/listings/:id/pickup", optionalAuth, async (req: AuthedR
   if (!listing || listing.farmerId !== profile?.id) return error(res, 404, "NOT_FOUND", "Listing not found");
   const parsed = z.object({ mode: z.enum(["PICKUP", "SELF_DELIVERY"]), scheduledAt: z.coerce.date().optional() }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid pickup request");
-  res.status(201).json(await prisma.pickupRequest.create({ data: { listingId: listing.id, ...parsed.data } }));
+  const pickupRequest = await prisma.$transaction(async tx => {
+    const created = await tx.pickupRequest.create({ data: { listingId: listing.id, ...parsed.data } });
+    await notifyOperations(tx, "New pickup request", `${profile.name} requested ${parsed.data.mode.toLowerCase().replace("_", " ")} for a residue listing.`);
+    return created;
+  });
+  res.status(201).json(pickupRequest);
 });
 app.get("/api/v1/farmer/notifications", optionalAuth, async (req: AuthedRequest, res) =>
   res.json(await prisma.notification.findMany({ where: { userId: req.user!.id }, orderBy: { createdAt: "desc" } })));
+app.get("/api/v1/notifications", roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) =>
+  res.json(await prisma.notification.findMany({ where: { userId: req.user!.id }, orderBy: { createdAt: "desc" }, take: 50 })));
 
 app.get("/api/v1/hub/listings", optionalAuth, async (_req, res) =>
   res.json(await prisma.residueListing.findMany({ include: { residueType: true, farmer: true }, orderBy: { createdAt: "desc" } })));
@@ -502,13 +538,21 @@ app.put("/api/v1/buyer/profile", optionalAuth, async (req: AuthedRequest, res) =
   res.json(await prisma.buyerProfile.upsert({ where: { userId: req.user!.id }, create: { userId: req.user!.id, ...parsed.data }, update: parsed.data }));
 });
 app.post("/api/v1/buyer/enquiries", optionalAuth, async (req: AuthedRequest, res) => {
-  const parsed = z.object({ lotCode: z.string(), message: z.string().min(5) }).safeParse(req.body);
+  const parsed = z.object({ lotCode: z.string(), message: z.string().min(5), quantityKg: z.coerce.number().positive().optional() }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid enquiry");
   if (!parsed.data.lotCode) return error(res, 400, "VALIDATION_ERROR", "Lot code is required");
   const buyer = await prisma.buyerProfile.findUnique({ where: { userId: req.user!.id } });
   const lot = await prisma.productLot.findUnique({ where: { code: parsed.data.lotCode } });
   if (!buyer || !lot) return error(res, 404, "NOT_FOUND", "Buyer or lot not found");
-  const order = await prisma.order.create({ data: { buyerId: buyer.id, lotId: lot.id, quantityKg: lot.quantityKg, status: "RFQ", events: { create: { status: "RFQ", note: parsed.data.message } } } });
+  const quantityKg = parsed.data.quantityKg ?? lot.quantityKg;
+  if (quantityKg > lot.quantityKg) return error(res, 400, "QUANTITY_EXCEEDS_STOCK", "Requested quantity exceeds the available lot quantity");
+  const order = await prisma.$transaction(async tx => {
+    const created = await tx.order.create({
+      data: { buyerId: buyer.id, lotId: lot.id, quantityKg, status: "RFQ", events: { create: { status: "RFQ", note: parsed.data.message } } },
+    });
+    await notifyOperations(tx, "New buyer purchase request", `${buyer.companyName} requested ${quantityKg} kg from lot ${lot.code}.`);
+    return created;
+  });
   res.status(201).json(order);
 });
 app.get("/api/v1/buyer/orders", optionalAuth, async (req: AuthedRequest, res) => {
