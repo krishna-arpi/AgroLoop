@@ -354,11 +354,13 @@ const hindiTranslations: Record<string, string> = {
   "Bio-coal produced": "बनाया गया बायो-कोल",
   "Yield": "उपज",
   "Bio-coal sold": "बेचा गया बायो-कोल",
-  "Anomaly: delivered bio-coal exceeds recorded production.": "असंगति: डिलीवर किया गया बायो-कोल दर्ज उत्पादन से अधिक है।",
   "Management estimate": "प्रबंधन अनुमान",
-  "Sales revenue: ₹": "बिक्री राजस्व: ₹",
-  "Purchase cost: ₹": "खरीद लागत: ₹",
-  "Gross margin: ₹": "सकल मार्जिन: ₹",
+  "Net sales revenue: ₹": "शुद्ध बिक्री राजस्व: ₹",
+  "Cost of goods sold (estimated): ₹": "बेची गई वस्तुओं की लागत (अनुमानित): ₹",
+  "Cost of goods sold unavailable": "बेची गई वस्तुओं की लागत उपलब्ध नहीं",
+  "Gross margin / (loss): ₹": "सकल मार्जिन / (हानि): ₹",
+  "Gross margin unavailable: sales need valid batch output and purchase-cost data.": "सकल मार्जिन उपलब्ध नहीं: बिक्री के लिए सही बैच उत्पादन और खरीद लागत डेटा आवश्यक है।",
+  "Estimated using hub-average residue costs and batch output.": "हब की औसत अवशेष लागत और बैच उत्पादन के आधार पर अनुमान।",
   "Receivables ageing": "प्राप्य राशि की आयु",
   "days": "दिन",
   "No ageing data.": "आयु संबंधी आंकड़े नहीं हैं।",
@@ -970,23 +972,97 @@ function SalesLedger() {
 
 function InventoryAndReports() {
   const t = useTranslation();
-
-  const [inventory,setInventory]=useState<any>({residue:[],productLots:[],movements:[]});
-  const [mass,setMass]=useState<any>(null);
-  const [profit,setProfit]=useState<any>(null);
-  const [ageing,setAgeing]=useState<any>(null);
-  const [msg,setMsg]=useState("");
+  const [inventory, setInventory] = useState<any>({ residue: [], productLots: [], movements: [] });
+  const [mass, setMass] = useState<any>(null);
+  const [profit, setProfit] = useState<any>(null);
+  const [ageing, setAgeing] = useState<any>(null);
+  const [msg, setMsg] = useState("");
   const stockChartData = [
-    ...inventory.residue.map((row:any) => ({ name: t(row.name), quantity: row.quantityKg })),
-    ...inventory.productLots.map((row:any) => ({ name: row.code, quantity: row.quantityKg })),
+    ...inventory.residue.map((row: any) => ({ name: t(row.name), quantity: row.quantityKg })),
+    ...inventory.productLots.map((row: any) => ({ name: row.code, quantity: row.quantityKg })),
   ];
-  useEffect(()=>{Promise.all([
-    api("/inventory"),
-    api("/reports/mass-balance"),
-    api("/reports/profit"),
-    api("/reports/ageing"),
-  ]).then(([i,m,p,a])=>{setInventory(i);setMass(m);setProfit(p);setAgeing(a)}).catch(e=>setMsg(t(e.message)))},[]);
-  return <main className="page"><h1>{t("Inventory and reports")}</h1>{msg&&<p className="notice">{t(msg)}</p>}<div className="grid-two"><section className="panel"><h2>{t("Residue stock")}</h2>{inventory.residue.length?<table><thead><tr><th>{t("Residue")}</th><th>{t("Stock kg")}</th></tr></thead><tbody>{inventory.residue.map((row:any)=><tr key={row.residueTypeId}><td>{t(row.name)}</td><td>{row.quantityKg.toLocaleString("en-IN")}</td></tr>)}</tbody></table>:<p>{t("No residue movements.")}</p>}</section><section className="panel"><h2>{t("Product lot stock")}</h2>{inventory.productLots.length?<table><thead><tr><th>{t("Lot")}</th><th>{t("Stock kg/L")}</th></tr></thead><tbody>{inventory.productLots.map((row:any)=><tr key={row.lotId}><td>{row.code}</td><td>{row.quantityKg.toLocaleString("en-IN")}</td></tr>)}</tbody></table>:<p>{t("No product movements.")}</p>}</section></div>{stockChartData.length > 0 && <section className="panel stock-chart"><h2>{t("Stock overview")}</h2><div role="img" aria-label={t("Bar chart of residue and product stock quantities")}><ResponsiveContainer width="100%" height={280}><BarChart data={stockChartData} margin={{ top: 8, right: 12, left: 0, bottom: 8 }}><CartesianGrid strokeDasharray="3 3" stroke="#d7d1b5"/><XAxis dataKey="name" tick={{ fill: "currentColor", fontSize: 11 }} interval={0} angle={-18} textAnchor="end" height={56}/><YAxis tick={{ fill: "currentColor", fontSize: 11 }}/><Tooltip/><Bar dataKey="quantity" name={t("Stock kg")} fill="#183f32" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer></div></section>}{mass&&<section className="panel"><h2>{t("Mass-balance report")}</h2><div className="metrics"><p>{t("Residue purchased")}<strong>{(mass.residuePurchasedKg/1000).toFixed(3)} {" "}{t("t")}</strong></p><p>{t("Residue consumed")}<strong>{(mass.residueConsumedKg/1000).toFixed(3)} {" "}{t("t")}</strong></p><p>{t("Bio-coal produced")}<strong>{(mass.bioCoalProducedKg/1000).toFixed(3)} {" "}{t("t")}</strong></p><p>{t("Yield")}<strong>{mass.yieldPct.toFixed(1)}{t("%")}</strong></p><p>{t("Bio-coal sold")}<strong>{(mass.bioCoalSoldKg/1000).toFixed(3)} {" "}{t("t")}</strong></p></div>{mass.anomaly&&<p className="error">{t("Anomaly: delivered bio-coal exceeds recorded production.")}</p>}</section>}<div className="grid-two">{profit&&<section className="panel"><h2>{t("Management estimate")}</h2><p>{t("Sales revenue: ₹")}{(profit.salesRevenuePaisa/100).toLocaleString("en-IN")}</p><p>{t("Purchase cost: ₹")}{(profit.purchaseCostPaisa/100).toLocaleString("en-IN")}</p><p><strong>{t("Gross margin: ₹")}{(profit.grossMarginPaisa/100).toLocaleString("en-IN")}</strong></p></section>}<section className="panel"><h2>{t("Receivables ageing")}</h2>{ageing?<div className="metrics">{Object.entries(ageing.buckets).map(([bucket,value])=><p key={bucket}>{bucket} {" "}{t("days")}<strong>{t("₹")}{(Number(value)/100).toLocaleString("en-IN")}</strong></p>)}</div>:<p>{t("No ageing data.")}</p>}</section></div></main>;
+  useEffect(() => {
+    Promise.all([
+      api("/inventory"),
+      api("/reports/mass-balance"),
+      api("/reports/profit"),
+      api("/reports/ageing"),
+    ]).then(([i, m, p, a]) => {
+      setInventory(i);
+      setMass(m);
+      setProfit(p);
+      setAgeing(a);
+    }).catch(e => setMsg(t(e.message)));
+  }, []);
+
+  const formatRupees = (paisa: number) => (paisa / 100).toLocaleString("en-IN");
+  return <main className="page">
+    <h1>{t("Inventory and reports")}</h1>
+    {msg && <p className="notice">{t(msg)}</p>}
+    <div className="grid-two">
+      <section className="panel">
+        <h2>{t("Residue stock")}</h2>
+        {inventory.residue.length ? <table>
+          <thead><tr><th>{t("Residue")}</th><th>{t("Stock kg")}</th></tr></thead>
+          <tbody>{inventory.residue.map((row: any) => <tr key={row.residueTypeId}>
+            <td>{t(row.name)}</td><td>{row.quantityKg.toLocaleString("en-IN")}</td>
+          </tr>)}</tbody>
+        </table> : <p>{t("No residue movements.")}</p>}
+      </section>
+      <section className="panel">
+        <h2>{t("Product lot stock")}</h2>
+        {inventory.productLots.length ? <table>
+          <thead><tr><th>{t("Lot")}</th><th>{t("Stock kg/L")}</th></tr></thead>
+          <tbody>{inventory.productLots.map((row: any) => <tr key={row.lotId}>
+            <td>{row.code}</td><td>{row.quantityKg.toLocaleString("en-IN")}</td>
+          </tr>)}</tbody>
+        </table> : <p>{t("No product movements.")}</p>}
+      </section>
+    </div>
+    {stockChartData.length > 0 && <section className="panel stock-chart">
+      <h2>{t("Stock overview")}</h2>
+      <div role="img" aria-label={t("Bar chart of residue and product stock quantities")}>
+        <ResponsiveContainer width="100%" height={280}>
+          <BarChart data={stockChartData} margin={{ top: 8, right: 12, left: 0, bottom: 8 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#d7d1b5" />
+            <XAxis dataKey="name" tick={{ fill: "currentColor", fontSize: 11 }} interval={0} angle={-18} textAnchor="end" height={56} />
+            <YAxis tick={{ fill: "currentColor", fontSize: 11 }} />
+            <Tooltip />
+            <Bar dataKey="quantity" name={t("Stock kg")} fill="#183f32" radius={[5, 5, 0, 0]} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </section>}
+    {mass && <section className="panel">
+      <h2>{t("Mass-balance report")}</h2>
+      <div className="metrics">
+        <p>{t("Residue purchased")}<strong>{(mass.residuePurchasedKg / 1000).toFixed(3)} {t("t")}</strong></p>
+        <p>{t("Residue consumed")}<strong>{(mass.residueConsumedKg / 1000).toFixed(3)} {t("t")}</strong></p>
+        <p>{t("Bio-coal produced")}<strong>{(mass.bioCoalProducedKg / 1000).toFixed(3)} {t("t")}</strong></p>
+        <p>{t("Yield")}<strong>{mass.yieldPct.toFixed(1)}{t("%")}</strong></p>
+        <p>{t("Bio-coal sold")}<strong>{(mass.bioCoalSoldKg / 1000).toFixed(3)} {t("t")}</strong></p>
+      </div>
+    </section>}
+    <div className="grid-two">
+      {profit && <section className="panel">
+        <h2>{t("Management estimate")}</h2>
+        <p>{t("Net sales revenue: ₹")}{formatRupees(profit.salesRevenuePaisa)}</p>
+        <p>{profit.costOfGoodsSoldPaisa === null
+          ? t("Cost of goods sold unavailable")
+          : <>{t("Cost of goods sold (estimated): ₹")}{formatRupees(profit.costOfGoodsSoldPaisa)}</>}</p>
+        <p><strong>{profit.grossMarginPaisa === null
+          ? t("Gross margin unavailable: sales need valid batch output and purchase-cost data.")
+          : <>{t("Gross margin / (loss): ₹")}{formatRupees(profit.grossMarginPaisa)}</>}</strong></p>
+        <small>{t("Estimated using hub-average residue costs and batch output.")}</small>
+      </section>}
+      <section className="panel">
+        <h2>{t("Receivables ageing")}</h2>
+        {ageing ? <div className="metrics">{Object.entries(ageing.buckets).map(([bucket, value]) => <p key={bucket}>
+          {bucket} {t("days")}<strong>{t("₹")}{(Number(value) / 100).toLocaleString("en-IN")}</strong>
+        </p>)}</div> : <p>{t("No ageing data.")}</p>}
+      </section>
+    </div>
+  </main>;
 }
 
 function Marketplace() {

@@ -2,7 +2,7 @@ import request from "supertest";
 import { describe, expect, it } from "vitest";
 import jwt from "jsonwebtoken";
 import { app } from "./index.js";
-import { farmerProfileSchema, purchaseCalculations, saleCalculations } from "./index.js";
+import { calculateGrossMarginEstimate, farmerProfileSchema, purchaseCalculations, saleCalculations } from "./index.js";
 
 function roleCookie(role: string) {
   const secret = process.env.JWT_ACCESS_SECRET ?? "agroloop-development-access-secret";
@@ -100,6 +100,51 @@ describe("Ledger calculations", () => {
     const first = 40000;
     const second = 35000;
     expect(netPayablePaisa - first - second).toBe(25000);
+  });
+});
+
+describe("Gross margin estimate", () => {
+  it("uses net accepted sales and allocates hub feedstock cost by batch output", () => {
+    const result = calculateGrossMarginEstimate({
+      purchases: [{ hubId: "hub-1", netPayablePaisa: 20000, payableWeightKg: 10000 }],
+      sales: [{
+        subtotalPaisa: 10000,
+        discountPaisa: 1000,
+        acceptedQuantity: 50,
+        items: [{
+          quantity: 100,
+          hubId: "hub-1",
+          batchInputKg: 500,
+          bioCoalOutputKg: 300,
+          pyroligneousAcidL: 20,
+        }],
+      }],
+    });
+
+    expect(result.salesRevenuePaisa).toBe(4500);
+    expect(result.costOfGoodsSoldPaisa).toBe(156);
+    expect(result.grossMarginPaisa).toBe(4344);
+  });
+
+  it("does not report a margin when a sold batch has no usable cost or output data", () => {
+    const result = calculateGrossMarginEstimate({
+      purchases: [],
+      sales: [{
+        subtotalPaisa: 10000,
+        discountPaisa: 0,
+        acceptedQuantity: 10,
+        items: [{
+          quantity: 10,
+          hubId: "hub-1",
+          batchInputKg: 0,
+          bioCoalOutputKg: null,
+          pyroligneousAcidL: null,
+        }],
+      }],
+    });
+
+    expect(result.costOfGoodsSoldPaisa).toBeNull();
+    expect(result.grossMarginPaisa).toBeNull();
   });
 });
 

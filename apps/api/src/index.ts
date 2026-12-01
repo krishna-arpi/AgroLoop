@@ -135,6 +135,68 @@ export function saleCalculations(input: {
   return { gstAmountPaisa, totalAmountPaisa };
 }
 
+export function calculateGrossMarginEstimate(input: {
+  purchases: Array<{ hubId: string; netPayablePaisa: number; payableWeightKg: number }>;
+  sales: Array<{
+    subtotalPaisa: number;
+    discountPaisa: number;
+    acceptedQuantity: number;
+    items: Array<{
+      quantity: number;
+      hubId: string;
+      batchInputKg: number;
+      bioCoalOutputKg: number | null;
+      pyroligneousAcidL: number | null;
+    }>;
+  }>;
+}) {
+  const purchaseCosts = new Map<string, { costPaisa: number; weightKg: number }>();
+  for (const purchase of input.purchases) {
+    const total = purchaseCosts.get(purchase.hubId) ?? { costPaisa: 0, weightKg: 0 };
+    total.costPaisa += purchase.netPayablePaisa;
+    total.weightKg += purchase.payableWeightKg;
+    purchaseCosts.set(purchase.hubId, total);
+  }
+
+  let salesRevenuePaisa = 0;
+  let soldOutputUnits = 0;
+  let estimatedCostPaisa = 0;
+  let costUnavailable = false;
+  for (const sale of input.sales) {
+    const orderedQuantity = sale.items.reduce((sum, item) => sum + item.quantity, 0);
+    const acceptedRatio = orderedQuantity > 0
+      ? Math.min(1, Math.max(0, sale.acceptedQuantity / orderedQuantity))
+      : 0;
+    salesRevenuePaisa += Math.round((sale.subtotalPaisa - sale.discountPaisa) * acceptedRatio);
+
+    for (const item of sale.items) {
+      const acceptedQuantity = item.quantity * acceptedRatio;
+      if (acceptedQuantity <= 0) continue;
+      soldOutputUnits += acceptedQuantity;
+      const purchase = purchaseCosts.get(item.hubId);
+      // Allocate feedstock cost across the batch's reported co-product output units.
+      const outputUnits = (item.bioCoalOutputKg ?? 0) + (item.pyroligneousAcidL ?? 0);
+      if (!purchase || purchase.weightKg <= 0 || item.batchInputKg <= 0 || outputUnits <= 0) {
+        costUnavailable = true;
+        continue;
+      }
+
+      const feedstockCostPaisa = purchase.costPaisa / purchase.weightKg * item.batchInputKg;
+      estimatedCostPaisa += feedstockCostPaisa * acceptedQuantity / outputUnits;
+    }
+  }
+
+  const costOfGoodsSoldPaisa = costUnavailable ? null : Math.round(estimatedCostPaisa);
+  return {
+    salesRevenuePaisa,
+    costOfGoodsSoldPaisa,
+    grossMarginPaisa: costOfGoodsSoldPaisa === null ? null : salesRevenuePaisa - costOfGoodsSoldPaisa,
+    grossMarginPerTonnePaisa: costOfGoodsSoldPaisa !== null && soldOutputUnits > 0
+      ? Math.round((salesRevenuePaisa - costOfGoodsSoldPaisa) / (soldOutputUnits / 1000))
+      : null,
+  };
+}
+
 function cookie(res: Response, name: string, value: string, maxAge?: number) {
   res.cookie(name, value, {
     httpOnly: true,
@@ -889,16 +951,29 @@ app.get("/api/v1/reports/mass-balance", optionalAuth, roles("HUB_OPERATOR", "ADM
   const from = req.query.from ? new Date(String(req.query.from)) : new Date("2000-01-01");
   const to = req.query.to ? new Date(String(req.query.to)) : new Date();
   const hubWhere = hubId ? { hubId } : {};
-  const [purchases, batches, lots, sales] = await Promise.all([
+  const [purchases, batches, sales] = await Promise.all([
     prisma.purchase.aggregate({ where: { ...hubWhere, status: "CONFIRMED", purchaseDate: { gte: from, lte: to } }, _sum: { payableWeightKg: true } }),
     prisma.batch.aggregate({ where: { ...hubWhere, createdAt: { gte: from, lte: to } }, _sum: { inputKg: true, outputBioCoalKg: true } }),
-    prisma.productLot.aggregate({ where: { ...hubWhere, createdAt: { gte: from, lte: to } }, _sum: { quantityKg: true } }),
-    prisma.sale.aggregate({ where: { ...hubWhere, status: "CONFIRMED", saleDate: { gte: from, lte: to } }, _sum: { deliveredQuantity: true } }),
+    prisma.sale.findMany({
+      where: { ...hubWhere, status: "CONFIRMED", saleDate: { gte: from, lte: to } },
+      select: {
+        deliveredQuantity: true,
+        items: { select: { quantity: true, unit: true, lot: { select: { productType: true } } } },
+      },
+    }),
   ]);
   const residuePurchasedKg = Number(purchases._sum.payableWeightKg ?? 0);
   const residueConsumedKg = Number(batches._sum.inputKg ?? 0);
   const bioCoalProducedKg = Number(batches._sum.outputBioCoalKg ?? 0);
-  const bioCoalSoldKg = Number(sales._sum.deliveredQuantity ?? 0);
+  const bioCoalSoldKg = sales.reduce((soldKg, sale) => {
+    const orderedQuantity = sale.items.reduce((sum, item) => sum + Number(item.quantity), 0);
+    const bioCoalQuantity = sale.items.reduce((sum, item) =>
+      item.lot.productType === "BIO_COAL" && item.unit === "kg" ? sum + Number(item.quantity) : sum, 0);
+    const deliveryRatio = orderedQuantity > 0
+      ? Math.min(1, Number(sale.deliveredQuantity) / orderedQuantity)
+      : 0;
+    return soldKg + bioCoalQuantity * deliveryRatio;
+  }, 0);
   const yieldPct = residueConsumedKg > 0 ? bioCoalProducedKg / residueConsumedKg * 100 : 0;
   const unexplainedLossKg = residueConsumedKg - bioCoalProducedKg;
   res.json({ residuePurchasedKg, residueConsumedKg, bioCoalProducedKg, bioCoalSoldKg, yieldPct, unexplainedLossKg, anomaly: bioCoalSoldKg > bioCoalProducedKg });
@@ -910,14 +985,51 @@ app.get("/api/v1/reports/profit", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), 
     : typeof req.query.hubId === "string" ? req.query.hubId : undefined;
   const where = hubId ? { hubId } : {};
   const [purchases, sales] = await Promise.all([
-    prisma.purchase.aggregate({ where: { ...where, status: "CONFIRMED" }, _sum: { netPayablePaisa: true, payableWeightKg: true } }),
-    prisma.sale.aggregate({ where: { ...where, status: "CONFIRMED" }, _sum: { totalAmountPaisa: true, deliveredQuantity: true } }),
+    prisma.purchase.groupBy({
+      by: ["hubId"],
+      where: { ...where, status: "CONFIRMED" },
+      _sum: { netPayablePaisa: true, payableWeightKg: true },
+    }),
+    prisma.sale.findMany({
+      where: { ...where, status: "CONFIRMED" },
+      select: {
+        subtotalPaisa: true,
+        discountPaisa: true,
+        acceptedQuantity: true,
+        items: {
+          select: {
+            quantity: true,
+            lot: {
+              select: {
+                hubId: true,
+                batch: { select: { inputKg: true, outputBioCoalKg: true, pyroligneousAcidL: true } },
+              },
+            },
+          },
+        },
+      },
+    }),
   ]);
-  const purchaseCostPaisa = purchases._sum.netPayablePaisa ?? 0;
-  const salesRevenuePaisa = sales._sum.totalAmountPaisa ?? 0;
-  const grossMarginPaisa = salesRevenuePaisa - purchaseCostPaisa;
-  const soldKg = Number(sales._sum.deliveredQuantity ?? 0);
-  res.json({ label: "Management estimate", salesRevenuePaisa, purchaseCostPaisa, grossMarginPaisa, grossMarginPerTonnePaisa: soldKg > 0 ? Math.round(grossMarginPaisa / (soldKg / 1000)) : 0 });
+  const estimate = calculateGrossMarginEstimate({
+    purchases: purchases.map(purchase => ({
+      hubId: purchase.hubId,
+      netPayablePaisa: Number(purchase._sum.netPayablePaisa ?? 0),
+      payableWeightKg: Number(purchase._sum.payableWeightKg ?? 0),
+    })),
+    sales: sales.map(sale => ({
+      subtotalPaisa: sale.subtotalPaisa,
+      discountPaisa: sale.discountPaisa,
+      acceptedQuantity: Number(sale.acceptedQuantity),
+      items: sale.items.map(item => ({
+        quantity: Number(item.quantity),
+        hubId: item.lot.hubId,
+        batchInputKg: Number(item.lot.batch.inputKg),
+        bioCoalOutputKg: Number(item.lot.batch.outputBioCoalKg),
+        pyroligneousAcidL: Number(item.lot.batch.pyroligneousAcidL),
+      })),
+    })),
+  });
+  res.json({ label: "Management estimate", ...estimate });
 });
 
 app.get("/api/v1/reports/ageing", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) => {
