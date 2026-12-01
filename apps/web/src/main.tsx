@@ -1,7 +1,8 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
-import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { BrowserRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
 import "./styles.css";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 const viteEnv = (import.meta as unknown as { env?: Record<string, string> }).env ?? {};
 const configuredApiUrl = viteEnv.VITE_API_URL?.trim();
@@ -14,6 +15,11 @@ export const API = configuredApiUrl
       : "/api/v1";
 
 type Language = "en" | "hi";
+type AppRole = "FARMER" | "HUB_OPERATOR" | "INDUSTRIAL_BUYER" | "ADMIN";
+type SessionUser = { id: string; email: string; role: AppRole; name?: string; verified?: string };
+const SHOW_DEMO_ACCOUNTS = import.meta.env.DEV
+  ? import.meta.env.VITE_DEMO_MODE !== "false"
+  : import.meta.env.VITE_DEMO_MODE === "true";
 
 const hindiTranslations: Record<string, string> = {
   "Research": "अनुसंधान",
@@ -527,6 +533,28 @@ const hindiTranslations: Record<string, string> = {
   "Sale draft created": "बिक्री मसौदा बनाया गया",
   "Sale confirmed and lot stock updated": "बिक्री की पुष्टि हुई और खेप भंडार अपडेट हुआ",
   "RFQ sent": "RFQ भेजा गया",
+  "My purchases": "मेरी खरीद",
+  "Sign out": "साइन आउट",
+  "Not authorised": "अनधिकृत",
+  "Invoices and balance": "चालान और बकाया",
+  "Open invoice": "चालान खोलें",
+  "Stock overview": "भंडार का अवलोकन",
+  "Bar chart of residue and product stock quantities": "अवशेष और उत्पाद भंडार का स्तंभ आलेख",
+  "How it works": "यह कैसे काम करता है",
+  "From field to fuel": "खेत से ईंधन तक",
+  "Calibration range": "अंशांकन सीमा",
+  "Reference hub capacity": "संदर्भ केंद्र क्षमता",
+  "Notifications": "सूचनाएँ",
+  "No new notifications": "कोई नई सूचना नहीं",
+  "User menu": "उपयोगकर्ता मेनू",
+  "Fill credentials": "लॉगिन विवरण भरें",
+  "Illustrative image": "सांकेतिक चित्र",
+  "Local residue.": "स्थानीय अवशेष।",
+  "Lasting value.": "स्थायी मूल्य।",
+  "AgroLoop workspace": "AgroLoop कार्यक्षेत्र",
+  "kcal/kg target HHV": "kcal/kg लक्षित HHV",
+  "Connect rural producers, processing hubs and industrial buyers.": "ग्रामीण उत्पादकों, प्रसंस्करण केंद्रों और औद्योगिक खरीदारों को जोड़ें।",
+  "Fill the demo credentials for a guided walkthrough.": "मार्गदर्शित परिचय के लिए डेमो लॉगिन विवरण भरें।",
 };
 
 const LanguageContext = createContext<{ language: Language; setLanguage: (language: Language) => void }>({
@@ -552,21 +580,74 @@ function Provenance({ value = "PROPOSAL_REPORTED" }: { value?: string }) {
 
 function Layout({ children }: { children: React.ReactNode }) {
   const t = useTranslation();
-
-  const [dark, setDark] = useState(false);
+  const [dark, setDark] = useState(() => window.localStorage.getItem("agroloop-theme") === "dark");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
   const { language, setLanguage } = useContext(LanguageContext);
-  useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
-  return <><header className="header"><Link className="brand" to="/">{t("AgroLoop")}</Link><nav>
-    <Link to="/research">{t("Research")}</Link><Link to="/data">{t("Materials")}</Link><Link to="/marketplace">{t("Marketplace")}</Link>
-    <Link to="/farmer">{t("Sell residue")}</Link><Link to="/buyer">{t("Request material")}</Link>
-    <Link to="/hub">{t("Hub")}</Link><Link to="/procurement">{t("Procurement")}</Link><Link to="/sales">{t("Sales")}</Link><Link to="/inventory">{t("Inventory")}</Link>
-  </nav><button className="language-button" type="button" onClick={() => setLanguage(language === "en" ? "hi" : "en")} aria-label={language === "en" ? "Switch to Hindi" : "हिंदी में बदलें"}>{language === "en" ? "हिन्दी" : "English"}</button><button className="icon-button" onClick={() => setDark(v => !v)} aria-label={t("Toggle dark mode")}>{dark ? "☀" : "◐"}</button></header>{children}</>;
+  const { me } = useMe();
+  const navigate = useNavigate();
+  const navItems = me ? [
+    { label: "Research", to: "/research", roles: ["FARMER", "INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"] },
+    { label: "Materials", to: "/data", roles: ["FARMER", "INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"] },
+    { label: "Marketplace", to: "/marketplace", roles: ["INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"] },
+    { label: "Sell residue", to: "/farmer", roles: ["FARMER"] },
+    { label: "My purchases", to: "/purchases", roles: ["FARMER", "HUB_OPERATOR", "ADMIN"] },
+    { label: "Request material", to: "/buyer", roles: ["INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"] },
+    { label: "Hub", to: "/hub", roles: ["HUB_OPERATOR", "ADMIN"] },
+    { label: "Procurement", to: "/procurement", roles: ["HUB_OPERATOR", "ADMIN"] },
+    { label: "Sales", to: "/sales", roles: ["HUB_OPERATOR", "ADMIN"] },
+    { label: "Inventory", to: "/inventory", roles: ["HUB_OPERATOR", "ADMIN"] },
+    { label: "Administration", to: "/admin", roles: ["ADMIN"] },
+  ].filter(item => item.roles.includes(me.role)) : [];
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    window.localStorage.setItem("agroloop-theme", dark ? "dark" : "light");
+  }, [dark]);
+  async function logout() {
+    try {
+      await api("/auth/logout", { method: "POST" });
+      navigate("/", { replace: true });
+    } catch (caught) {
+      setLogoutError(caught instanceof Error ? caught.message : "Could not sign out");
+    }
+  }
+  return <><header className="app-header">
+    <Link className="brand" to="/" aria-label="AgroLoop home"><span className="brand-mark" aria-hidden="true">A</span><span>AgroLoop</span></Link>
+    <button className="mobile-menu-toggle" type="button" aria-expanded={drawerOpen} aria-controls="primary-navigation" onClick={() => setDrawerOpen(value => !value)}>{drawerOpen ? "Close" : "Menu"}</button>
+    <nav id="primary-navigation" className={`primary-navigation${drawerOpen ? " is-open" : ""}`} aria-label="Main navigation">
+      {navItems.map(item => <NavLink key={item.to} to={item.to} onClick={() => setDrawerOpen(false)}>{t(item.label)}</NavLink>)}
+      {!me && <><NavLink to="/login" onClick={() => setDrawerOpen(false)}>{t("Sign in")}</NavLink><NavLink className="nav-register" to="/register" onClick={() => setDrawerOpen(false)}>{t("Register")}</NavLink></>}
+    </nav>
+    <div className="header-actions">
+      {me && <span className="role-badge">{t(me.role.replaceAll("_", " "))}</span>}
+      {me && <div className="header-popover-wrap"><button className="icon-button" type="button" aria-label={t("Notifications")} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen(value => !value)}>🔔</button>{notificationsOpen && <div className="header-popover" role="status">{t("No new notifications")}</div>}</div>}
+      <button className="language-button" type="button" onClick={() => setLanguage(language === "en" ? "hi" : "en")} aria-label={language === "en" ? "Switch to Hindi" : "हिंदी में बदलें"}>{language === "en" ? "English / हिन्दी" : "हिन्दी / English"}</button>
+      <button className="icon-button" type="button" onClick={() => setDark(value => !value)} aria-label={t("Toggle dark mode")}>{dark ? "☀" : "◐"}</button>
+      {me && <div className="header-popover-wrap"><button className="avatar-button" type="button" aria-label={t("User menu")} aria-expanded={profileOpen} onClick={() => setProfileOpen(value => !value)}>{(me.name || me.email).slice(0, 1).toUpperCase()}</button>{profileOpen && <div className="header-popover user-popover"><strong>{me.name || me.role.replaceAll("_", " ")}</strong><span>{me.email}</span><Link to={me.role === "FARMER" ? "/farmer" : me.role === "INDUSTRIAL_BUYER" ? "/buyer" : me.role === "ADMIN" ? "/admin" : "/hub"} onClick={() => setProfileOpen(false)}>{t("Profile")}</Link><button type="button" onClick={logout}>{t("Sign out")}</button>{logoutError && <small className="error">{t(logoutError)}</small>}</div>}</div>}
+    </div>
+  </header>{children}</>;
 }
 
 function Home() {
   const t = useTranslation();
-
-  return <Layout><main><section className="hero"><p className="eyebrow">{t("Circular rural bioeconomy")}</p><h1>{t("Turning residue into industrial value")}</h1><p>{t("A traceable platform proposed for farmers, village processing hubs and industrial fuel buyers.")}</p><div className="hero-actions"><Link className="button" to="/data">{t("Explore the data")}</Link><Link className="button secondary" to="/research">{t("Read the research")}</Link></div></section><section className="grid-three cards"><article><h2>{t("Farmers & FPOs")}</h2><p>{t("Register residue, schedule collection and track earnings.")}</p></article><article><h2>{t("Processing hubs")}</h2><p>{t("Verify intake, batches, laboratory quality and published lots.")}</p></article><article><h2>{t("Industrial buyers")}</h2><p>{t("Browse quality-verified lots and manage delivery acceptance.")}</p></article></section></main></Layout>;
+  const steps = [
+    ["🌾", "Collect residue"], ["☀️", "Dry & prepare"], ["♨️", "Convert in a retort"], ["✓", "Verify quality"], ["↗", "Trade traceable lots"],
+  ];
+  return <Layout><main className="home-page">
+    <section className="home-hero">
+      <picture className="hero-picture">
+        <source media="(max-width: 700px)" srcSet="/images/hero-home-mobile.webp" />
+        <img src="/images/hero-home.webp" alt="" width="1376" height="768" loading="eager" fetchpriority="high" />
+      </picture>
+      <div className="hero-overlay" />
+      <div className="hero-content"><p className="eyebrow">{t("Circular rural bioeconomy")}</p><h1>{t("Turning residue into industrial value")}</h1><p>{t("A traceable platform proposed for farmers, village processing hubs and industrial fuel buyers.")}</p><div className="hero-actions"><Link className="button" to="/login">{t("Sign in")}</Link><Link className="button secondary" to="/register">{t("Register")}</Link></div><small className="image-caption">{t("Illustrative image")}</small></div>
+    </section>
+    <section className="home-stats" aria-label="Project reference targets"><article><span>🌡</span><strong>350–500°C</strong><small>{t("Calibration range")}</small></article><article><span>⚡</span><strong>&gt;5,800</strong><small>{t("kcal/kg target HHV")}</small></article><article><span>🏭</span><strong>5 TPD</strong><small>{t("Reference hub capacity")}</small></article></section>
+    <section className="how-it-works"><p className="eyebrow">{t("From field to fuel")}</p><h2>{t("How it works")}</h2><ol>{steps.map(([icon, label], index) => <li key={label}><span aria-hidden="true">{icon}</span><small>0{index + 1}</small><strong>{t(label)}</strong></li>)}</ol></section>
+    <section className="grid-three cards"><article><h2>{t("Farmers & FPOs")}</h2><p>{t("Register residue, schedule collection and track earnings.")}</p></article><article><h2>{t("Processing hubs")}</h2><p>{t("Verify intake, batches, laboratory quality and published lots.")}</p></article><article><h2>{t("Industrial buyers")}</h2><p>{t("Browse quality-verified lots and manage delivery acceptance.")}</p></article></section>
+  </main></Layout>;
 }
 
 function Research() {
@@ -616,6 +697,8 @@ function Research() {
     <section className="research-section" id="objectives"><div className="section-heading"><span>{t("02")}</span><div><p className="eyebrow">{t("Three coordinated objectives")}</p><h2>{t("Research design")}</h2></div></div><div className="objective-grid"><article><b>{t("OBJ-1")}</b><h3>{t("Thermochemical optimization")}</h3><p>{t("Calibrate mixed-residue devolatilization across 350–500°C to target bio-coal above 5,800 kcal/kg HHV while characterizing volatile alkali and chlorine behavior.")}</p><span>{t("Experimental output: HHV, yield and ash chemistry")}</span></article><article><b>{t("OBJ-2")}</b><h3>{t("Decentralized retort design")}</h3><p>{t("Engineer a modular sealed batch retort with integrated syngas recirculation and condensate recovery, designed for low external fuel use during steady operation.")}</p><span>{t("Engineering output: 350–500°C operating envelope")}</span></article><article><b>{t("OBJ-3")}</b><h3>{t("Supply-chain platform validation")}</h3><p>{t("Test batch verification, dynamic procurement, pricing, quality acceptance and MRV-style carbon estimation across the three participating groups.")}</p><span>{t("Digital output: traceable lot and order records")}</span></article></div></section>
 
     <section className="research-section" id="methodology"><div className="section-heading"><span>{t("03")}</span><div><p className="eyebrow">{t("Technical methodology")}</p><h2>{t("From residue collection to industrial lot")}</h2></div></div><div className="process-explorer"><div className="steps research-steps">{processSteps.map((item,index)=><button className={step===index?"active":""} onClick={()=>setStep(index)} key={item.title}><b>0{index+1}</b><span>{t(item.title)}</span></button>)}</div><article className="process-detail"><p className="eyebrow">{t(processSteps[step].subtitle)}</p><h3>{t(processSteps[step].title)}</h3><p>{t(processSteps[step].detail)}</p><div className="target-chip">{t(processSteps[step].target)}</div></article></div><div className="parameter-strip"><div><span>{t("Feed moisture")}</span><strong>{t("<15%")}</strong></div><div><span>{t("Shred size")}</span><strong>{t("20–40 mm")}</strong></div><div><span>{t("Ignition transition")}</span><strong>{t("~280°C")}</strong></div><div><span>{t("Residence time")}</span><strong>{t("30–60 min")}</strong></div><div><span>{t("Target HHV")}</span><strong>{t(">5,800 kcal/kg")}</strong></div></div></section>
+
+    <figure className="process-visual-card"><picture><source media="(max-width: 700px)" srcSet="/images/process-loop-mobile.webp"/><img src="/images/process-loop.webp" alt="Five-step circular diagram: collect residue, precondition, carbonize, characterize, and trade traceable lots." width="1200" height="600" loading="lazy"/></picture><figcaption>Illustrative diagram</figcaption></figure>
 
     <section className="research-section" id="data"><div className="section-heading"><span>{t("04")}</span><div><p className="eyebrow">{t("Analytical protocol")}</p><h2>{t("Data collection and candidate output profile")}</h2></div></div><p className="section-intro">{t("Proximate composition, HHV, ash fusion, alkali and chlorine behavior, moisture and digital throughput are proposed for ASTM/ISO characterization.")}{" "}<Provenance value="PROPOSAL_REPORTED"/></p><div className="table-wrap"><table className="research-table"><thead><tr><th>{t("Residue")}</th><th>{t("Raw kcal/kg")}</th><th>{t("Bio-coal HHV")}</th><th>{t("Char yield")}</th><th>{t("Indicative slag/alkali note")}</th></tr></thead><tbody>{residueRows.map(row=><tr key={row[0]}>{row.map((cell,index)=><td key={cell} className={index===0?"residue-name":""}>{t(cell)}</td>)}</tr>)}</tbody></table></div><div className="grid-two evidence-grid"><article className="panel"><h3>{t("Energy density benchmark")}</h3><div className="research-bar"><span>{t("Raw biomass average")}</span><div><i style={{width:"53%"}} /></div><b>{t("3,450*")}</b></div><div className="research-bar"><span>{t("Densified pellets")}</span><div><i style={{width:"59%"}} /></div><b>{t("3,800")}</b></div><div className="research-bar"><span>{t("Fossil coal G12")}</span><div><i style={{width:"65%"}} /></div><b>{t("4,200")}</b></div><div className="research-bar"><span>{t("AgroLoop bio-coal")}</span><div><i style={{width:"94%"}} /></div><b>{t("6,100")}</b></div><p className="footnote">{t("*The proposal average differs from the mean of the five listed residue values (approximately 3,670 kcal/kg). The website calculates the residue mean dynamically rather than presenting 3,450 as a measured mean.")}</p></article><article className="panel"><h3>{t("Primary characterization methods")}</h3><ul className="method-list"><li><b>{t("Solid fuel:")}</b> {" "}{t("proximate analysis, ultimate analysis, bomb-calorimeter HHV and ash fusion")}</li><li><b>{t("Fouling risk:")}</b> {" "}{t("alkali index, chlorine and major ash chemistry")}</li><li><b>{t("Condensate:")}</b> {" "}{t("pyroligneous acid yield and preliminary biostimulant evaluation")}</li><li><b>{t("System evidence:")}</b> {" "}{t("input/output mass balance, temperature profile and residence time")}</li></ul></article></div></section>
 
@@ -700,17 +783,52 @@ function DataPage() {
 
 function Login() {
   const t = useTranslation();
-
-  const [email,setEmail]=useState("admin@agroloop.local"); const [password,setPassword]=useState("AgroLoop123!"); const [error,setError]=useState("");
-  const nav=useNavigate();
-  async function submit(e:React.FormEvent){e.preventDefault();setError("");try{const me=await api("/auth/login",{method:"POST",body:JSON.stringify({email,password})});nav(me.user.role==="FARMER"?"/farmer":me.user.role==="HUB_OPERATOR"?"/hub":me.user.role==="INDUSTRIAL_BUYER"?"/buyer":"/admin")}catch(e:any){setError(e.message)}}
-  const demoAccounts = [
-    ["Admin","admin@agroloop.local","AgroLoop123!"],
-    ["Hub operator","hub1@agroloop.local","AgroLoop123!"],
-    ["Farmer","farmer1@agroloop.local","AgroLoop123!"],
-    ["Buyer","buyer1@agroloop.local","AgroLoop123!"],
+  const [email, setEmail] = useState(() => window.localStorage.getItem("agroloop-remember-email") ?? "");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [remember, setRemember] = useState(() => Boolean(window.localStorage.getItem("agroloop-remember-email")));
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const nav = useNavigate();
+  const location = useLocation();
+  const demoAccounts: Array<[string, string, string]> = [
+    ["Hub operator", "hub@agroloop.demo", "Hub@12345"],
+    ["Farmer", "farmer@agroloop.demo", "Farmer@12345"],
+    ["Industrial buyer", "buyer@agroloop.demo", "Buyer@12345"],
+    ["Administrator", "admin@agroloop.demo", "Admin@12345"],
   ];
-  return <Layout><main className="narrow"><form className="panel" onSubmit={submit}><h1>{t("Sign in")}</h1>{error&&<p className="error">{t(error)}</p>}<label>{t("Email")}<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required/></label><label>{t("Password")}<input type="password" value={password} onChange={e=>setPassword(e.target.value)} required/></label><button className="button" type="submit">{t("Sign in")}</button><p>{t("New account?")}{" "}<Link to="/register">{t("Register")}</Link></p></form><section className="panel demo-logins"><h2>{t("Demo accounts")}</h2>{demoAccounts.map(([role,email,password])=><button type="button" key={email} onClick={()=>{setEmail(email);setPassword(password)}}><b>{role}</b><span>{email}</span><small>{password}</small></button>)}</section></main></Layout>;
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setError("");
+    setSubmitting(true);
+    try {
+      const result = await api("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+      if (remember) window.localStorage.setItem("agroloop-remember-email", email);
+      else window.localStorage.removeItem("agroloop-remember-email");
+      const requestedPath = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
+      nav(requestedPath || (result.user.role === "FARMER" ? "/farmer" : result.user.role === "HUB_OPERATOR" ? "/hub" : result.user.role === "INDUSTRIAL_BUYER" ? "/buyer" : "/admin"), { replace: true });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to sign in. Try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+  return <Layout><main className="login-page">
+    <aside className="login-visual">
+      <picture className="hero-picture"><source media="(max-width: 700px)" srcSet="/images/hero-home-mobile.webp"/><img src="/images/hero-home.webp" alt="" width="1376" height="768" loading="eager" fetchpriority="high"/></picture>
+      <div className="hero-overlay"/><div className="login-visual-copy"><p className="eyebrow">{t("AgroLoop workspace")}</p><h1>{t("Local residue.")}<br/>{t("Lasting value.")}</h1><p>{t("Connect rural producers, processing hubs and industrial buyers.")}</p><small className="image-caption">{t("Illustrative image")}</small></div>
+    </aside>
+    <section className="login-content"><form className="panel login-card" onSubmit={submit}><p className="eyebrow">{t("Welcome back")}</p><h2>{t("Sign in")}</h2><p>{t("Use your AgroLoop account to continue.")}</p>
+      {error && <p className="error" role="alert">{t(error)}</p>}
+      <label>{t("Email")}<input type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} required/></label>
+      <label>{t("Password")}<span className="password-field"><input type={showPassword ? "text" : "password"} autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} required/><button type="button" className="show-password" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? "Hide" : "Show"}</button></span></label>
+      <label className="remember-label"><input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)}/>{t("Remember me (email only)")}</label>
+      <button className="button login-submit" type="submit" disabled={submitting}>{submitting ? t("Signing in…") : t("Sign in")}</button>
+      <p className="login-register">{t("New account?")}{" "}<Link to="/register">{t("Register")}</Link></p>
+    </form>
+    {SHOW_DEMO_ACCOUNTS && <section className="panel demo-logins"><h2>{t("Demo accounts")}</h2><p>{t("Fill the demo credentials for a guided walkthrough.")}</p>{demoAccounts.map(([role, demoEmail, demoPassword])=><button type="button" key={demoEmail} onClick={() => { setEmail(demoEmail); setPassword(demoPassword); setError(""); }}><b>{t(role)}</b><span>{demoEmail}</span><small>{t("Fill credentials")}</small></button>)}</section>}
+    </section>
+  </main></Layout>;
 }
 
 function Register() {
@@ -718,17 +836,33 @@ function Register() {
 
   const [form,setForm]=useState({email:"",password:"",role:"FARMER",phone:""}); const [done,setDone]=useState(false); const [error,setError]=useState("");
   async function submit(e:React.FormEvent){e.preventDefault();try{await api("/auth/register",{method:"POST",body:JSON.stringify(form)});setDone(true)}catch(e:any){setError(e.message)}}
-  return <Layout><main className="narrow"><form className="panel" onSubmit={submit}><h1>{t("Register")}</h1>{done?<><p>{t("Account created. Complete mock OTP verification after login.")}</p><Link className="button" to="/login">{t("Go to login")}</Link></>:<> {error&&<p className="error">{t(error)}</p>}<label>{t("Email")}<input type="email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})} required/></label><label>{t("Phone")}<input value={form.phone} onChange={e=>setForm({...form,phone:e.target.value})}/></label><label>{t("Password")}<input type="password" minLength={8} value={form.password} onChange={e=>setForm({...form,password:e.target.value})} required/></label><label>{t("Role")}<select value={form.role} onChange={e=>setForm({...form,role:e.target.value})}><option value="FARMER">{t("FARMER")}</option><option value="HUB_OPERATOR">{t("HUB_OPERATOR")}</option><option value="INDUSTRIAL_BUYER">{t("INDUSTRIAL_BUYER")}</option></select></label><button className="button">{t("Create account")}</button></>}</form></main></Layout>;
+  return <Layout><main className="narrow"><form className="panel" onSubmit={submit}><h1>{t("Register")}</h1>{done?<><p>{t("Account created. Complete mock OTP verification after login.")}</p><Link className="button" to="/login">{t("Go to login")}</Link></>:<> {error&&<p className="error">{t(error)}</p>}<label>{t("Email")}<input type="email" value={form.email} onChange={e=>setForm({...form,email:e.target.value})} required/></label><label>{t("Phone")}<input value={form.phone} onChange={e=>setForm({...form,phone:e.target.value})}/></label><label>{t("Password")}<input type="password" minLength={8} value={form.password} onChange={e=>setForm({...form,password:e.target.value})} required/></label><label>{t("Role")}<select value={form.role} onChange={e=>setForm({...form,role:e.target.value})}><option value="FARMER">{t("FARMER")}</option><option value="INDUSTRIAL_BUYER">{t("INDUSTRIAL_BUYER")}</option></select></label><button className="button">{t("Create account")}</button></>}</form></main></Layout>;
 }
 
-function useMe() {
+function useMe(enabled = true) {
   const [me,setMe]=useState<any>(null); const [loading,setLoading]=useState(true);
-  useEffect(()=>{api("/auth/me").then(setMe).catch(()=>setMe(null)).finally(()=>setLoading(false))},[]);
+  useEffect(()=>{
+    if (!enabled) {
+      setMe(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    api("/auth/me").then(setMe).catch(()=>setMe(null)).finally(()=>setLoading(false));
+  },[enabled]);
   return {me,loading};
 }
-function Guard({role,children}:{role:string,children:React.ReactNode}) {
-  const t = useTranslation();
-  const {me,loading}=useMe();if(loading)return <Layout><main className="page">{t("Loading…")}</main></Layout>;if(!me)return <Navigate to="/login" replace/>;if(me.role!==role&&me.role!=="ADMIN")return <Navigate to="/" replace/>;return <Layout>{children}</Layout>}
+function RoleGuard({ roles, children }: { roles: AppRole[]; children: React.ReactNode }) {
+  const { me, loading } = useMe();
+  const location = useLocation();
+  if (loading) return <Layout><main className="page"><div className="skeleton-line"/></main></Layout>;
+  if (!me) return <Navigate to="/login" replace state={{ from: location }}/>;
+  if (!roles.includes(me.role)) return <Navigate to="/not-authorised" replace state={{ from: location }}/>;
+  return <>{children}</>;
+}
+function NotAuthorised() {
+  return <Layout><main className="page"><section className="panel not-authorised"><p className="eyebrow">403</p><h1>Not authorised</h1><p>Your account does not have permission to open this page.</p><Link className="button" to="/">Back to home</Link></section></main></Layout>;
+}
 
 function Farmer() {
   const t = useTranslation();
@@ -742,19 +876,30 @@ function Farmer() {
   return <main className="page"><h1>{t("Farmer residue offer")}</h1><p>{t("Add the residue you want to sell. The hub will review quantity, moisture and collection details before confirming a purchase.")}</p>{msg&&<p className="notice">{t(msg)}</p>}<div className="grid-two"><form className="panel" onSubmit={saveProfile}><h2>{t("Profile")}</h2>{["name","village","district","state","landArea","fpoName"].map(name=><label key={name}>{t(name)}<input name={name} defaultValue={(profile&&profile[name])??""} type={name==="landArea"?"number":"text"} step="0.1"/></label>)}<button className="button">{t("Save profile")}</button></form><section className="panel"><h2>{t("Nearest hubs")}</h2>{hubs.length?hubs.map(h=><p key={h.id}>{t(h.name)} {" "}{t("—")}{" "}{h.distanceKm.toFixed(1)} {" "}{t("km")}</p>):<p>{t("No approved hubs have coordinates yet.")}</p>}</section></div><form className="panel" onSubmit={createListing}><h2>{t("Create residue listing")}</h2><div className="grid-three"><label>{t("Residue")}<select value={form.residueTypeId} onChange={e=>setForm({...form,residueTypeId:e.target.value})}>{types.map(type=><option key={type.id} value={type.id}>{t(type.name)}</option>)}</select></label><label>{t("Quantity (t)")}<input type="number" step="0.1" value={form.quantityT} onChange={e=>setForm({...form,quantityT:e.target.value})} required/></label><label>{t("Moisture %")}<input type="number" value={form.moisturePct} onChange={e=>setForm({...form,moisturePct:e.target.value})} required/></label><label>{t("Bale or loose")}<select value={form.baleOrLoose} onChange={e=>setForm({...form,baleOrLoose:e.target.value})}><option value="baled">{t("baled")}</option><option value="loose">{t("loose")}</option></select></label><label>{t("Location")}<input value={form.locationText} onChange={e=>setForm({...form,locationText:e.target.value})} required/></label><label>{t("Available from")}<input type="date" value={form.availableFrom} onChange={e=>setForm({...form,availableFrom:e.target.value})} required/></label><label>{t("Available to")}<input type="date" value={form.availableTo} onChange={e=>setForm({...form,availableTo:e.target.value})} required/></label></div><button className="button">{t("Create listing")}</button></form><section className="panel"><h2>{t("Listings")}</h2>{listings.length?<table><thead><tr><th>{t("Residue")}</th><th>{t("Quantity")}</th><th>{t("Status")}</th><th>{t("Action")}</th></tr></thead><tbody>{listings.map(l=><tr key={l.id}><td>{t(l.residueType?.name)}</td><td>{l.quantityT} {" "}{t("t")}</td><td>{t(l.status)}</td><td>{l.status==="LISTED"&&<button onClick={()=>pickup(l.id)}>{t("Request pickup")}</button>}</td></tr>)}</tbody></table>:<p>{t("No listings yet.")}</p>}</section></main>;
 }
 
+function FarmerPurchases() {
+  const t = useTranslation();
+  const { me } = useMe();
+  const [rows, setRows] = useState<any[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api("/procurement/purchases")
+      .then(data => setRows(data.rows ?? []))
+      .catch(caught => setError(caught instanceof Error ? caught.message : "Could not load purchase records"));
+  }, []);
+  return <Layout><main className="page">
+    <p className="eyebrow">{me?.role === "FARMER" ? "My records" : "Farmer records"}</p><h1>{t("My purchases")}</h1>
+    <section className="panel ledger-table"><h2>{t("Purchase records")}</h2>{error ? <p className="error" role="alert">{t(error)}</p> : rows.length ? <table><thead><tr>{me?.role !== "FARMER" && <th>{t("Farmer")}</th>}<th>{t("Purchase")}</th><th>{t("Residue")}</th><th>{t("Payable kg")}</th><th>{t("Net payable")}</th><th>{t("Paid")}</th><th>{t("Balance due")}</th><th>{t("Status")}</th><th>{t("Receipt")}</th></tr></thead><tbody>{rows.map(row => <tr key={row.id}>{me?.role !== "FARMER" && <td>{row.farmerNameSnapshot}</td>}<td>{row.purchaseNo}</td><td>{t(row.residueType?.name ?? "")}</td><td>{Number(row.payableWeightKg).toLocaleString("en-IN")}</td><td>₹{(row.netPayablePaisa / 100).toLocaleString("en-IN")}</td><td>₹{(row.amountPaidPaisa / 100).toLocaleString("en-IN")}</td><td>₹{(row.balanceDuePaisa / 100).toLocaleString("en-IN")}</td><td><span className={`status-badge status-${String(row.paymentStatus).toLowerCase()}`}>{t(row.paymentStatus)}</span></td><td><a href={`${API}/procurement/purchases/${row.id}/receipt`} target="_blank" rel="noreferrer">{t("Open receipt")}</a></td></tr>)}</tbody></table> : <div className="empty-state"><span aria-hidden="true">🌾</span><p>{t("No purchase records yet.")}</p></div>}</section>
+  </main></Layout>;
+}
+
 function Hub() {
   const t = useTranslation();
 
   const [listings,setListings]=useState<any[]>([]);const [batches,setBatches]=useState<any[]>([]);const [dashboard,setDashboard]=useState<any>(null);const [msg,setMsg]=useState("");
   function load(){Promise.all([
-    api("/hub/listings").catch(()=>[
-      {id:"demo-listing-1",farmer:{name:"Farmer 1"},residueType:{name:"Paddy straw"},status:"WEIGHED"},
-      {id:"demo-listing-2",farmer:{name:"Farmer 2"},residueType:{name:"Rice husk"},status:"COLLECTED"},
-    ]),
-    api("/batches").catch(()=>[
-      {id:"demo-batch-1",code:"AGL-DEMO-001",charYieldPct:31.54,status:"VERIFIED",qualityTests:[],lots:[]},
-    ]),
-    api("/hub/dashboard").catch(()=>({intakeKg:3900,batches:1,inventoryKg:1230})),
+    api("/hub/listings"),
+    api("/batches"),
+    api("/hub/dashboard"),
   ]).then(([l,b,d])=>{setListings(l);setBatches(b);setDashboard(d)}).catch(e=>setMsg(t(e.message)))}
   useEffect(load,[]);
   async function status(id:string,next:string){try{await api(`/hub/listings/${id}/status`,{method:"POST",body:JSON.stringify({status:next})});setMsg("Listing updated");load()}catch(e:any){setMsg(t(e.message))}}
@@ -775,15 +920,10 @@ function Procurement() {
   const [search,setSearch]=useState("");
   const [paymentStatus,setPaymentStatus]=useState("");
   function load(){Promise.all([
-    api(`/procurement/purchases?search=${encodeURIComponent(search)}${paymentStatus?`&paymentStatus=${paymentStatus}`:""}`).catch(()=>({
-      rows:Array.from({length:25},(_,i)=>({id:`demo-purchase-${i+1}`,purchaseNo:`PUR-2026-${String(123+i).padStart(6,"0")}`,purchaseDate:new Date(2026,10,1+(i%21)).toISOString(),farmerNameSnapshot:`Farmer ${(i%3)+1}`,residueType:{name:["Paddy straw","Rice husk","Sugarcane bagasse","Arhar/gram stalks","Corn cobs"][i%5]},payableWeightKg:2450+(i%7)*150,netPayablePaisa:(280000+(i%7)*17500),balanceDuePaisa:i%5===0?(280000+(i%7)*17500):0,status:"CONFIRMED",paymentStatus:i%5===0?"PENDING":"PAID"})),
-      totals:{tonnes:71.6,amountPaisa:8207500,paidPaisa:5713750,duePaisa:2493750},
-    })),
-    api("/public/residue-types").catch(()=>[
-      {id:"demo-paddy",name:"Paddy straw"},{id:"demo-rice",name:"Rice husk"},{id:"demo-bagasse",name:"Sugarcane bagasse"},{id:"demo-pulses",name:"Arhar/gram stalks"},{id:"demo-corn",name:"Corn cobs"},
-    ]),
-    api("/admin/users").catch(()=>[]),
-  ]).then(([data,residueTypes,users])=>{setRows(data.rows);setTotals(data.totals);setTypes(residueTypes);const dbFarmers=users.filter((u:any)=>u.role==="FARMER").map((u:any)=>u.farmerProfile).filter(Boolean);setFarmers(dbFarmers.length?dbFarmers:[{id:"demo-farmer-1",name:"Farmer 1"},{id:"demo-farmer-2",name:"Farmer 2"},{id:"demo-farmer-3",name:"Farmer 3"}])}).catch(e=>setMsg(t(e.message)))}
+    api(`/procurement/purchases?search=${encodeURIComponent(search)}${paymentStatus?`&paymentStatus=${paymentStatus}`:""}`),
+    api("/public/residue-types"),
+    api("/farmer/profiles"),
+  ]).then(([data,residueTypes,farmerProfiles])=>{setRows(data.rows);setTotals(data.totals);setTypes(residueTypes);setFarmers(farmerProfiles)}).catch(e=>setMsg(t(e.message)))}
   useEffect(load,[search,paymentStatus]);
   async function createPurchase(e:React.FormEvent){e.preventDefault();const f=new FormData(e.target as HTMLFormElement);const data:any=Object.fromEntries(f.entries());for(const key of ["grossWeightKg","tareWeightKg","moisturePct","impurityPct","ratePerTonne","distanceKm","transportCost","loadingCost","taxPercent"])data[key]=Number(data[key]);try{await api("/procurement/purchases",{method:"POST",body:JSON.stringify(data)});setMsg("Purchase draft created");load()}catch(e:any){setMsg(t(e.message))}}
   async function confirm(id:string){try{await api(`/procurement/purchases/${id}/confirm`,{method:"POST"});setMsg("Purchase confirmed and residue stock updated");load()}catch(e:any){setMsg(t(e.message))}}
@@ -800,21 +940,9 @@ function SalesLedger() {
   const [lots,setLots]=useState<any[]>([]);
   const [msg,setMsg]=useState("");
   function load(){Promise.all([
-    api("/sales").catch(()=>({
-      rows:Array.from({length:10},(_,i)=>({id:`demo-sale-${i+1}`,saleNo:`SAL-2026-${String(45+i).padStart(6,"0")}`,saleDate:new Date(2026,9,1+i*2).toISOString(),customer:{name:["Raipur Sponge Works","Central Steel Re-rollers","Naya Cement Works","Chhattisgarh Captive Power"][i%4]},totalAmountPaisa:840000+i*125000,amountPaidPaisa:i===3||i===8?0:i===7?482500:840000+i*125000,balanceDuePaisa:i===3||i===8?840000+i*125000:i===7?482500:0,paymentStatus:i===3||i===8?"UNPAID":i===7?"PARTIAL":"PAID",deliveryStatus:i===6?"DISPUTED":i<5?"ACCEPTED":"DELIVERED",status:"CONFIRMED"})),
-      totals:{amountPaisa:14025000,paidPaisa:10112500,duePaisa:3912500},
-    })),
-    api("/sales/customers").catch(()=>[
-      {id:"demo-customer-1",name:"Raipur Sponge Works",industryType:"sponge iron"},
-      {id:"demo-customer-2",name:"Central Steel Re-rollers",industryType:"steel re-rolling"},
-      {id:"demo-customer-3",name:"Naya Cement Works",industryType:"cement"},
-      {id:"demo-customer-4",name:"Chhattisgarh Captive Power",industryType:"captive power"},
-    ]),
-    api("/marketplace/lots").catch(()=>[
-      {id:"demo-lot-a-1",code:"LOT-AGL-001",quantityKg:1230,pricePerT:8500},
-      {id:"demo-lot-a-2",code:"LOT-AGL-002",quantityKg:980,pricePerT:8200},
-      {id:"demo-lot-pa-1",code:"LOT-PA-001",quantityKg:210,pricePerT:12500},
-    ]),
+    api("/sales"),
+    api("/sales/customers"),
+    api("/marketplace/lots"),
   ]).then(([sales,customerRows,lotRows])=>{setRows(sales.rows);setTotals(sales.totals);setCustomers(customerRows);setLots(lotRows)}).catch(e=>setMsg(t(e.message)))}
   useEffect(load,[]);
   async function createCustomer(e:React.FormEvent){e.preventDefault();const f=new FormData(e.target as HTMLFormElement);const data:any=Object.fromEntries(f.entries());data.creditTermsDays=Number(data.creditTermsDays||30);data.creditLimit=Number(data.creditLimit||0);try{await api("/sales/customers",{method:"POST",body:JSON.stringify(data)});setMsg("Customer created");load()}catch(e:any){setMsg(t(e.message))}}
@@ -832,56 +960,42 @@ function InventoryAndReports() {
   const [profit,setProfit]=useState<any>(null);
   const [ageing,setAgeing]=useState<any>(null);
   const [msg,setMsg]=useState("");
+  const stockChartData = [
+    ...inventory.residue.map((row:any) => ({ name: t(row.name), quantity: row.quantityKg })),
+    ...inventory.productLots.map((row:any) => ({ name: row.code, quantity: row.quantityKg })),
+  ];
   useEffect(()=>{Promise.all([
-    api("/inventory").catch(()=>({residue:[{residueTypeId:"demo-paddy",name:"Paddy straw",quantityKg:24350},{residueTypeId:"demo-rice",name:"Rice husk",quantityKg:18500},{residueTypeId:"demo-bagasse",name:"Sugarcane bagasse",quantityKg:12800}],productLots:[{lotId:"demo-lot-1",code:"LOT-AGL-001",quantityKg:1230},{lotId:"demo-lot-2",code:"LOT-AGL-004",quantityKg:1450},{lotId:"demo-lot-3",code:"LOT-PA-001",quantityKg:210}],movements:[]})),
-    api("/reports/mass-balance").catch(()=>({residuePurchasedKg:55650,residueConsumedKg:39000,bioCoalProducedKg:12300,bioCoalSoldKg:8100,yieldPct:31.54,unexplainedLossKg:26700,anomaly:false})),
-    api("/reports/profit").catch(()=>({label:"Management estimate",salesRevenuePaisa:42000000,purchaseCostPaisa:31000000,grossMarginPaisa:11000000,grossMarginPerTonnePaisa:1358024})),
-    api("/reports/ageing").catch(()=>({buckets:{"0-30":8500000,"31-60":6200000,"61-90":3100000,"90+":1800000},invoices:[]})),
+    api("/inventory"),
+    api("/reports/mass-balance"),
+    api("/reports/profit"),
+    api("/reports/ageing"),
   ]).then(([i,m,p,a])=>{setInventory(i);setMass(m);setProfit(p);setAgeing(a)}).catch(e=>setMsg(t(e.message)))},[]);
-  return <main className="page"><h1>{t("Inventory and reports")}</h1>{msg&&<p className="notice">{t(msg)}</p>}<div className="grid-two"><section className="panel"><h2>{t("Residue stock")}</h2>{inventory.residue.length?<table><thead><tr><th>{t("Residue")}</th><th>{t("Stock kg")}</th></tr></thead><tbody>{inventory.residue.map((row:any)=><tr key={row.residueTypeId}><td>{t(row.name)}</td><td>{row.quantityKg.toLocaleString("en-IN")}</td></tr>)}</tbody></table>:<p>{t("No residue movements.")}</p>}</section><section className="panel"><h2>{t("Product lot stock")}</h2>{inventory.productLots.length?<table><thead><tr><th>{t("Lot")}</th><th>{t("Stock kg/L")}</th></tr></thead><tbody>{inventory.productLots.map((row:any)=><tr key={row.lotId}><td>{row.code}</td><td>{row.quantityKg.toLocaleString("en-IN")}</td></tr>)}</tbody></table>:<p>{t("No product movements.")}</p>}</section></div>{mass&&<section className="panel"><h2>{t("Mass-balance report")}</h2><div className="metrics"><p>{t("Residue purchased")}<strong>{(mass.residuePurchasedKg/1000).toFixed(3)} {" "}{t("t")}</strong></p><p>{t("Residue consumed")}<strong>{(mass.residueConsumedKg/1000).toFixed(3)} {" "}{t("t")}</strong></p><p>{t("Bio-coal produced")}<strong>{(mass.bioCoalProducedKg/1000).toFixed(3)} {" "}{t("t")}</strong></p><p>{t("Yield")}<strong>{mass.yieldPct.toFixed(1)}{t("%")}</strong></p><p>{t("Bio-coal sold")}<strong>{(mass.bioCoalSoldKg/1000).toFixed(3)} {" "}{t("t")}</strong></p></div>{mass.anomaly&&<p className="error">{t("Anomaly: delivered bio-coal exceeds recorded production.")}</p>}</section>}<div className="grid-two">{profit&&<section className="panel"><h2>{t("Management estimate")}</h2><p>{t("Sales revenue: ₹")}{(profit.salesRevenuePaisa/100).toLocaleString("en-IN")}</p><p>{t("Purchase cost: ₹")}{(profit.purchaseCostPaisa/100).toLocaleString("en-IN")}</p><p><strong>{t("Gross margin: ₹")}{(profit.grossMarginPaisa/100).toLocaleString("en-IN")}</strong></p></section>}<section className="panel"><h2>{t("Receivables ageing")}</h2>{ageing?<div className="metrics">{Object.entries(ageing.buckets).map(([bucket,value])=><p key={bucket}>{bucket} {" "}{t("days")}<strong>{t("₹")}{(Number(value)/100).toLocaleString("en-IN")}</strong></p>)}</div>:<p>{t("No ageing data.")}</p>}</section></div></main>;
+  return <main className="page"><h1>{t("Inventory and reports")}</h1>{msg&&<p className="notice">{t(msg)}</p>}<div className="grid-two"><section className="panel"><h2>{t("Residue stock")}</h2>{inventory.residue.length?<table><thead><tr><th>{t("Residue")}</th><th>{t("Stock kg")}</th></tr></thead><tbody>{inventory.residue.map((row:any)=><tr key={row.residueTypeId}><td>{t(row.name)}</td><td>{row.quantityKg.toLocaleString("en-IN")}</td></tr>)}</tbody></table>:<p>{t("No residue movements.")}</p>}</section><section className="panel"><h2>{t("Product lot stock")}</h2>{inventory.productLots.length?<table><thead><tr><th>{t("Lot")}</th><th>{t("Stock kg/L")}</th></tr></thead><tbody>{inventory.productLots.map((row:any)=><tr key={row.lotId}><td>{row.code}</td><td>{row.quantityKg.toLocaleString("en-IN")}</td></tr>)}</tbody></table>:<p>{t("No product movements.")}</p>}</section></div>{stockChartData.length > 0 && <section className="panel stock-chart"><h2>{t("Stock overview")}</h2><div role="img" aria-label={t("Bar chart of residue and product stock quantities")}><ResponsiveContainer width="100%" height={280}><BarChart data={stockChartData} margin={{ top: 8, right: 12, left: 0, bottom: 8 }}><CartesianGrid strokeDasharray="3 3" stroke="#d7d1b5"/><XAxis dataKey="name" tick={{ fill: "currentColor", fontSize: 11 }} interval={0} angle={-18} textAnchor="end" height={56}/><YAxis tick={{ fill: "currentColor", fontSize: 11 }}/><Tooltip/><Bar dataKey="quantity" name={t("Stock kg")} fill="#183f32" radius={[5,5,0,0]}/></BarChart></ResponsiveContainer></div></section>}{mass&&<section className="panel"><h2>{t("Mass-balance report")}</h2><div className="metrics"><p>{t("Residue purchased")}<strong>{(mass.residuePurchasedKg/1000).toFixed(3)} {" "}{t("t")}</strong></p><p>{t("Residue consumed")}<strong>{(mass.residueConsumedKg/1000).toFixed(3)} {" "}{t("t")}</strong></p><p>{t("Bio-coal produced")}<strong>{(mass.bioCoalProducedKg/1000).toFixed(3)} {" "}{t("t")}</strong></p><p>{t("Yield")}<strong>{mass.yieldPct.toFixed(1)}{t("%")}</strong></p><p>{t("Bio-coal sold")}<strong>{(mass.bioCoalSoldKg/1000).toFixed(3)} {" "}{t("t")}</strong></p></div>{mass.anomaly&&<p className="error">{t("Anomaly: delivered bio-coal exceeds recorded production.")}</p>}</section>}<div className="grid-two">{profit&&<section className="panel"><h2>{t("Management estimate")}</h2><p>{t("Sales revenue: ₹")}{(profit.salesRevenuePaisa/100).toLocaleString("en-IN")}</p><p>{t("Purchase cost: ₹")}{(profit.purchaseCostPaisa/100).toLocaleString("en-IN")}</p><p><strong>{t("Gross margin: ₹")}{(profit.grossMarginPaisa/100).toLocaleString("en-IN")}</strong></p></section>}<section className="panel"><h2>{t("Receivables ageing")}</h2>{ageing?<div className="metrics">{Object.entries(ageing.buckets).map(([bucket,value])=><p key={bucket}>{bucket} {" "}{t("days")}<strong>{t("₹")}{(Number(value)/100).toLocaleString("en-IN")}</strong></p>)}</div>:<p>{t("No ageing data.")}</p>}</section></div></main>;
 }
 
 function Marketplace() {
   const t = useTranslation();
-
+  const { me } = useMe();
   const [lots,setLots]=useState<any[]>([]);const [grade,setGrade]=useState("");
   const [productType,setProductType]=useState("");
   const [maxPrice,setMaxPrice]=useState("");
   const [loading,setLoading]=useState(true);
+  const [error,setError]=useState("");
   useEffect(()=>{
     setLoading(true);
-    const fallbackLots = [
-      {id:"demo-lot-a-1",code:"LOT-AGL-001",productType:"BIO_COAL",quantityKg:1230,pricePerT:8500,hhvKcalKg:5820,ashPct:7.4,moisturePct:6.2,grade:"A",provenance:"PROPOSAL_REPORTED"},
-      {id:"demo-lot-a-2",code:"LOT-AGL-002",productType:"BIO_COAL",quantityKg:980,pricePerT:8200,hhvKcalKg:5650,ashPct:8.1,moisturePct:7.0,grade:"A",provenance:"PROPOSAL_REPORTED"},
-      {id:"demo-lot-a-3",code:"LOT-AGL-004",productType:"BIO_COAL",quantityKg:1450,pricePerT:8900,hhvKcalKg:6180,ashPct:6.8,moisturePct:5.8,grade:"A",provenance:"PROPOSAL_REPORTED"},
-      {id:"demo-lot-b-1",code:"LOT-AGL-007",productType:"BIO_COAL",quantityKg:760,pricePerT:7800,hhvKcalKg:5400,ashPct:9.2,moisturePct:8.1,grade:"B",provenance:"MODELLED"},
-      {id:"demo-lot-b-2",code:"LOT-AGL-008",productType:"BIO_COAL",quantityKg:840,pricePerT:7950,hhvKcalKg:5200,ashPct:9.8,moisturePct:8.6,grade:"B",provenance:"MODELLED"},
-      {id:"demo-lot-c-1",code:"LOT-AGL-010",productType:"BIO_COAL",quantityKg:610,pricePerT:7200,hhvKcalKg:4850,ashPct:11.4,moisturePct:10.2,grade:"C",provenance:"MODELLED"},
-      {id:"demo-lot-pa-1",code:"LOT-PA-001",productType:"PYROLIGNEOUS_ACID",quantityKg:210,pricePerT:12500,hhvKcalKg:null,ashPct:null,moisturePct:null,grade:"A",provenance:"PROPOSAL_REPORTED"},
-      {id:"demo-lot-pa-2",code:"LOT-PA-002",productType:"PYROLIGNEOUS_ACID",quantityKg:185,pricePerT:11800,hhvKcalKg:null,ashPct:null,moisturePct:null,grade:"A",provenance:"MODELLED"},
-    ];
+    setError("");
     const params = new URLSearchParams();
     if (grade) params.set("grade",grade);
     if (productType) params.set("productType",productType);
     if (maxPrice) params.set("maxPrice",maxPrice);
-    api("/marketplace/lots"+(params.size?`?${params}`:"")).then(rows=>{
-      const sourceRows = rows?.length?rows:fallbackLots;
-      setLots(sourceRows.filter((lot: any) =>
-        (!grade||lot.grade===grade)&&
-        (!productType||lot.productType===productType)&&
-        (!maxPrice||lot.pricePerT<=Number(maxPrice))
-      ));
-    }).catch(()=>{
-      setLots(fallbackLots.filter(lot=>
-        (!grade||lot.grade===grade)&&
-        (!productType||lot.productType===productType)&&
-        (!maxPrice||lot.pricePerT<=Number(maxPrice))
-      ));
-    }).finally(()=>setLoading(false));
+    api("/marketplace/lots"+(params.size?`?${params}`:""))
+      .then(rows=>setLots(rows))
+      .catch(caught=>{setLots([]);setError(caught instanceof Error?caught.message:"Could not load marketplace lots")})
+      .finally(()=>setLoading(false));
   },[grade,productType,maxPrice]);
   function clearFilters(){setGrade("");setProductType("");setMaxPrice("")}
   return <Layout><main className="marketplace-page">
-    <section className="marketplace-header"><div><p className="eyebrow">{t("Verified supply marketplace")}</p><h1>{t("Marketplace")}</h1><p>{t("Compare published bio-coal and pyroligneous-acid lots by quality, quantity and offer price.")}</p></div><Link className="button" to="/hub">{t("Add or publish a lot")}</Link></section>
+    <section className="marketplace-header"><div><p className="eyebrow">{t("Verified supply marketplace")}</p><h1>{t("Marketplace")}</h1><p>{t("Compare published bio-coal and pyroligneous-acid lots by quality, quantity and offer price.")}</p></div>{(me?.role === "HUB_OPERATOR" || me?.role === "ADMIN") && <Link className="button" to="/hub">{t("Add or publish a lot")}</Link>}</section>
     <section className="marketplace-filters" aria-label={t("Marketplace filters")}>
       <label>{t("Grade")}<select value={grade} onChange={e=>setGrade(e.target.value)}><option value="">{t("All grades")}</option><option>{t("A")}</option><option>{t("B")}</option><option>{t("C")}</option></select></label>
       <label>{t("Product")}<select value={productType} onChange={e=>setProductType(e.target.value)}><option value="">{t("All products")}</option><option value="BIO_COAL">{t("Bio-coal")}</option><option value="PYROLIGNEOUS_ACID">{t("Pyroligneous acid")}</option></select></label>
@@ -889,7 +1003,8 @@ function Marketplace() {
       <button type="button" className="filter-clear" onClick={clearFilters}>{t("Clear filters")}</button>
     </section>
     <div className="marketplace-meta"><strong>{lots.length} {" "}{t("published lots")}</strong><span>{grade?`${t("Grade")} ${grade}`:t("All grades")} {" "}{t("·")}{" "}{productType?t(productType):t("All products")}</span></div>
-    {loading?<p className="loading-card">{t("Loading published lots…")}</p>:<div className="lot-grid">{lots.map(l=><article className="lot-card" key={l.id}>
+    {error&&<p className="error" role="alert">{t(error)}</p>}
+    {loading?<p className="loading-card">{t("Loading published lots…")}</p>:!error&&<div className="lot-grid">{lots.map(l=><article className="lot-card" key={l.id}>
       <div className="lot-card-top"><span className={`grade-chip grade-${l.grade?.toLowerCase()}`}>{t("Grade")}{" "}{l.grade}</span><Provenance value={l.provenance}/></div>
       <p className="lot-code">{l.code}</p>
       <h2>{t(l.productType==="PYROLIGNEOUS_ACID"?"Pyroligneous acid":"Bio-coal")}</h2>
@@ -897,35 +1012,28 @@ function Marketplace() {
       <dl className="lot-specs"><div><dt>{t("Available")}</dt><dd>{l.quantityKg.toLocaleString("en-IN")} {" "}{t("kg")}</dd></div><div><dt>{t("HHV")}</dt><dd>{l.hhvKcalKg?`${l.hhvKcalKg} ${t("kcal/kg")}`:t("Not applicable")}</dd></div><div><dt>{t("Ash")}</dt><dd>{l.ashPct!==null&&l.ashPct!==undefined?`${l.ashPct}%`:t("Not reported")}</dd></div><div><dt>{t("Moisture")}</dt><dd>{l.moisturePct!==null&&l.moisturePct!==undefined?`${l.moisturePct}%`:t("Not reported")}</dd></div></dl>
       <Link className="lot-action" to={`/lot/${l.code}`}>{t("View traceability")}{" "}<span aria-hidden="true">{t("→")}</span></Link>
     </article>)}</div>}
-    {!loading&&!lots.length&&<section className="empty-state"><h2>{t("No published lots match")}</h2><p>{t("Clear one or more filters or publish a lot from the hub portal.")}</p><button className="button" onClick={clearFilters}>{t("Clear filters")}</button></section>}
+    {!loading&&!error&&!lots.length&&<section className="empty-state"><h2>{t("No published lots match")}</h2><p>{t("Clear one or more filters or publish a lot from the hub portal.")}</p><button className="button" onClick={clearFilters}>{t("Clear filters")}</button></section>}
   </main></Layout>;
 }
 
 function Buyer() {
   const t = useTranslation();
-
-  const [lots,setLots]=useState<any[]>([]);const [orders,setOrders]=useState<any[]>([]);const [msg,setMsg]=useState("");
+  const { me } = useMe();
+  const [lots,setLots]=useState<any[]>([]);const [orders,setOrders]=useState<any[]>([]);const [sales,setSales]=useState<any[]>([]);const [msg,setMsg]=useState("");
   const [request,setRequest]=useState({lotId:"",quantityKg:""});
   function load(){
     Promise.all([
-      api("/marketplace/lots").catch(()=>[
-        {id:"demo-lot-a-1",code:"LOT-AGL-001",productType:"BIO_COAL",quantityKg:1230,pricePerT:8500,hhvKcalKg:5820,grade:"A"},
-        {id:"demo-lot-a-2",code:"LOT-AGL-002",productType:"BIO_COAL",quantityKg:980,pricePerT:8200,hhvKcalKg:5650,grade:"A"},
-        {id:"demo-lot-pa-1",code:"LOT-PA-001",productType:"PYROLIGNEOUS_ACID",quantityKg:210,pricePerT:12500,grade:"A"},
-      ]),
-      api("/buyer/orders").catch(()=>[
-        {id:"demo-order-1",lot:{code:"LOT-AGL-001"},status:"QUOTED",events:[]},
-        {id:"demo-order-2",lot:{code:"LOT-AGL-004"},status:"DISPATCHED",events:[]},
-      ]),
-    ]).then(([l,o])=>{setLots(l);setOrders(o)}).catch(e=>setMsg(t(e.message)));
+      api("/marketplace/lots"),
+      api("/buyer/orders"),
+      api("/sales"),
+    ]).then(([l,o,s])=>{setLots(l);setOrders(o);setSales(s.rows ?? [])}).catch(e=>setMsg(t(e.message)));
   }
   useEffect(load,[]);
   async function enquiry(code:string){try{await api("/buyer/enquiries",{method:"POST",body:JSON.stringify({lotCode:code,message:"Buyer request for quotation"})});setMsg("RFQ sent");load()}catch(e:any){setMsg(t(e.message))}}
-  async function status(id:string,next:string){try{await api(`/orders/${id}/status`,{method:"POST",body:JSON.stringify({status:next})});load()}catch(e:any){setMsg(t(e.message))}}
   const selectedLot = lots.find((lot:any)=>lot.id===request.lotId);
   const estimatedAmount = selectedLot ? Number(request.quantityKg||0)/1000*Number(selectedLot.pricePerT||0) : 0;
   async function createRequest(e:React.FormEvent){e.preventDefault();if(!selectedLot){setMsg(t("Select an available product"));return;}try{await enquiry(selectedLot.code);setMsg(`${t("Request submitted. Estimated purchase value: ₹")}${estimatedAmount.toLocaleString("en-IN")}`)}catch(e:any){setMsg(t(e.message))}}
-  return <main className="page"><h1>{t("Industrial buyer portal")}</h1>{msg&&<p className="notice">{t(msg)}</p>}<section className="panel buyer-request"><h2>{t("Request a product quantity")}</h2><form onSubmit={createRequest}><div className="grid-three"><label>{t("Product lot")}<select value={request.lotId} onChange={e=>setRequest({...request,lotId:e.target.value})} required><option value="">{t("Select product")}</option>{lots.map((lot:any)=><option key={lot.id} value={lot.id}>{lot.code} {" "}{t("—")}{" "}{t(lot.productType==="PYROLIGNEOUS_ACID"?"Pyroligneous acid":"Bio-coal")}</option>)}</select></label><label>{t("Quantity")}<select name="unit" disabled><option>{t("kg / litres")}</option></select></label><label>{t("Required quantity")}<input type="number" min="1" value={request.quantityKg} onChange={e=>setRequest({...request,quantityKg:e.target.value})} required/></label></div>{selectedLot&&<div className="request-estimate"><span>{t("Listed rate: ₹")}{selectedLot.pricePerT.toLocaleString("en-IN")} {" "}{t("per tonne")}</span><strong>{t("Indicative value: ₹")}{estimatedAmount.toLocaleString("en-IN")}</strong><small>{t("Final price and taxes are confirmed by the hub after review.")}</small></div>}<button className="button">{t("Submit purchase request")}</button></form></section><section className="grid-three cards">{lots.map(l=><article key={l.id}><h2>{l.code}</h2><p>{l.quantityKg} {" "}{t("kg · ₹")}{l.pricePerT}{t("/t")}</p><button className="button" onClick={()=>enquiry(l.code)}>{t("Send RFQ")}</button></article>)}</section><section className="panel"><h2>{t("Orders")}</h2>{orders.length?<table><thead><tr><th>{t("Lot")}</th><th>{t("Status")}</th><th>{t("Action")}</th></tr></thead><tbody>{orders.map(o=><tr key={o.id}><td>{o.lot?.code}</td><td>{t(o.status)}</td><td>{o.status==="QUOTED"&&<button onClick={()=>status(o.id,"ORDERED")}>{t("Place order")}</button>}{o.status==="DISPATCHED"&&<button onClick={()=>status(o.id,"DELIVERED")}>{t("Mark delivered")}</button>}{o.status==="DELIVERED"&&<button onClick={()=>status(o.id,"ACCEPTED")}>{t("Accept delivery")}</button>}</td></tr>)}</tbody></table>:<p>{t("No orders yet.")}</p>}</section></main>;
+  return <main className="page"><h1>{t("Industrial buyer portal")}</h1>{msg&&<p className="notice">{t(msg)}</p>}{me?.role === "INDUSTRIAL_BUYER" && <section className="panel buyer-request"><h2>{t("Request a product quantity")}</h2><form onSubmit={createRequest}><div className="grid-three"><label>{t("Product lot")}<select value={request.lotId} onChange={e=>setRequest({...request,lotId:e.target.value})} required><option value="">{t("Select product")}</option>{lots.map((lot:any)=><option key={lot.id} value={lot.id}>{lot.code} {" "}{t("—")}{" "}{t(lot.productType==="PYROLIGNEOUS_ACID"?"Pyroligneous acid":"Bio-coal")}</option>)}</select></label><label>{t("Quantity")}<select name="unit" disabled><option>{t("kg / litres")}</option></select></label><label>{t("Required quantity")}<input type="number" min="1" value={request.quantityKg} onChange={e=>setRequest({...request,quantityKg:e.target.value})} required/></label></div>{selectedLot&&<div className="request-estimate"><span>{t("Listed rate: ₹")}{selectedLot.pricePerT.toLocaleString("en-IN")} {" "}{t("per tonne")}</span><strong>{t("Indicative value: ₹")}{estimatedAmount.toLocaleString("en-IN")}</strong><small>{t("Final price and taxes are confirmed by the hub after review.")}</small></div>}<button className="button">{t("Submit purchase request")}</button></form></section>}<section className="grid-three cards">{lots.map(l=><article key={l.id}><h2>{l.code}</h2><p>{l.quantityKg} {" "}{t("kg · ₹")}{l.pricePerT}{t("/t")}</p>{me?.role === "INDUSTRIAL_BUYER" && <button className="button" onClick={()=>enquiry(l.code)}>{t("Send RFQ")}</button>}</article>)}</section><section className="panel"><h2>{t("Orders")}</h2>{orders.length?<table><thead><tr><th>{t("Lot")}</th><th>{t("Status")}</th></tr></thead><tbody>{orders.map(o=><tr key={o.id}><td>{o.lot?.code}</td><td><span className={`status-badge status-${String(o.status).toLowerCase()}`}>{t(o.status)}</span></td></tr>)}</tbody></table>:<p>{t("No orders yet.")}</p>}</section><section className="panel"><h2>{t("Invoices and balance")}</h2>{sales.length?<table><thead><tr><th>{t("Invoice")}</th><th>{t("Status")}</th><th>{t("Balance due")}</th><th>{t("Document")}</th></tr></thead><tbody>{sales.map(sale=><tr key={sale.id}><td>{sale.saleNo}</td><td>{t(sale.paymentStatus)}</td><td>₹{(sale.balanceDuePaisa/100).toLocaleString("en-IN")}</td><td><a href={`${API}/sales/${sale.id}/invoice`} target="_blank" rel="noreferrer">{t("Open invoice")}</a></td></tr>)}</tbody></table>:<p>{t("No invoices yet.")}</p>}</section></main>;
 }
 
 function LotLookup() {
@@ -954,20 +1062,23 @@ function App() {
   }, [language]);
   return <LanguageContext.Provider value={{ language, setLanguage }}><BrowserRouter><Routes>
     <Route path="/" element={<Home/>}/>
-    <Route path="/research" element={<Research/>}/>
-    <Route path="/data" element={<DataPage/>}/>
-    <Route path="/marketplace" element={<Marketplace/>}/>
-    <Route path="/login" element={<Navigate to="/" replace/>}/>
-    <Route path="/register" element={<Navigate to="/" replace/>}/>
+    <Route path="/login" element={<Login/>}/>
+    <Route path="/register" element={<Register/>}/>
+    <Route path="/not-authorised" element={<NotAuthorised/>}/>
+    <Route path="/research" element={<RoleGuard roles={["FARMER","INDUSTRIAL_BUYER","HUB_OPERATOR","ADMIN"]}><Research/></RoleGuard>}/>
+    <Route path="/data" element={<RoleGuard roles={["FARMER","INDUSTRIAL_BUYER","HUB_OPERATOR","ADMIN"]}><DataPage/></RoleGuard>}/>
+    <Route path="/marketplace" element={<RoleGuard roles={["INDUSTRIAL_BUYER","HUB_OPERATOR","ADMIN"]}><Marketplace/></RoleGuard>}/>
     <Route path="/lot/:code" element={<LotLookup/>}/>
-    <Route path="/farmer" element={<Layout><Farmer/></Layout>}/>
-    <Route path="/hub" element={<Layout><Hub/></Layout>}/>
-    <Route path="/buyer" element={<Layout><Buyer/></Layout>}/>
-    <Route path="/admin" element={<Layout><Admin/></Layout>}/>
-    <Route path="/procurement" element={<Layout><Procurement/></Layout>}/>
-    <Route path="/sales" element={<Layout><SalesLedger/></Layout>}/>
-    <Route path="/inventory" element={<Layout><InventoryAndReports/></Layout>}/>
-    <Route path="/reports" element={<Layout><InventoryAndReports/></Layout>}/>
+    <Route path="/farmer" element={<RoleGuard roles={["FARMER","HUB_OPERATOR","ADMIN"]}><Layout><Farmer/></Layout></RoleGuard>}/>
+    <Route path="/purchases" element={<RoleGuard roles={["FARMER","HUB_OPERATOR","ADMIN"]}><FarmerPurchases/></RoleGuard>}/>
+    <Route path="/hub" element={<RoleGuard roles={["HUB_OPERATOR","ADMIN"]}><Layout><Hub/></Layout></RoleGuard>}/>
+    <Route path="/buyer" element={<RoleGuard roles={["INDUSTRIAL_BUYER","HUB_OPERATOR","ADMIN"]}><Layout><Buyer/></Layout></RoleGuard>}/>
+    <Route path="/admin" element={<RoleGuard roles={["ADMIN"]}><Layout><Admin/></Layout></RoleGuard>}/>
+    <Route path="/procurement" element={<RoleGuard roles={["HUB_OPERATOR","ADMIN"]}><Layout><Procurement/></Layout></RoleGuard>}/>
+    <Route path="/sales" element={<RoleGuard roles={["HUB_OPERATOR","ADMIN"]}><Layout><SalesLedger/></Layout></RoleGuard>}/>
+    <Route path="/inventory" element={<RoleGuard roles={["HUB_OPERATOR","ADMIN"]}><Layout><InventoryAndReports/></Layout></RoleGuard>}/>
+    <Route path="/reports" element={<RoleGuard roles={["HUB_OPERATOR","ADMIN"]}><Layout><InventoryAndReports/></Layout></RoleGuard>}/>
+    <Route path="*" element={<Navigate to="/" replace/>}/>
   </Routes></BrowserRouter></LanguageContext.Provider>;
 }
 

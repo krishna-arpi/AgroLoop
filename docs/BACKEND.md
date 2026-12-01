@@ -117,9 +117,11 @@ accounts are created by seed or administrative tooling.
 | GET | `/api/v1/public/lots/:code` | Public lot and traceability lookup |
 | GET | `/api/v1/marketplace/lots` | Filtered published lot inventory |
 
-Public residue and benchmark routes contain demonstration fallback records if Prisma
-cannot reach PostgreSQL. This keeps public reference views usable while the database
-environment is unavailable; live database rows take precedence.
+Public residue and benchmark routes contain static reference values when Prisma cannot
+reach PostgreSQL. These are research benchmarks, not operational transaction records.
+Operational routes require PostgreSQL and return an error when the database is
+unavailable; demo accounts and their purchases, sales, orders and inventory are seeded
+as persistent database records.
 
 ## Farmer endpoints
 
@@ -238,14 +240,17 @@ records where implemented.
 | `/api/v1/reports/*` | Mass balance, profit estimate and ageing |
 
 Purchase totals use server-side paise calculations. Confirmed sales are blocked when
-item quantities exceed remaining `ProductLot.quantityKg`. Demo ledger fallbacks keep
-public/demonstration access usable while PostgreSQL is unavailable.
+item quantities exceed remaining `ProductLot.quantityKg`. Operational ledgers never
+substitute fabricated records when PostgreSQL is unavailable.
 
 ## Role-first access
 
 The application entry is login. Public endpoints remain available for research,
 benchmarks and marketplace discovery. Procurement, sales and inventory routes require
-hub/admin session roles. Farmer and buyer routes use profile ownership checks.
+hub/admin session roles. Farmers are restricted to their own listings and purchases,
+and industrial buyers to their own orders and invoices. Hub operators can read all
+farmer procurement and buyer sales records, while write operations continue to use
+their assigned hub profile.
 
 ## Testing
 

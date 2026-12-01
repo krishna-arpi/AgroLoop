@@ -227,16 +227,16 @@ docker compose up postgres -d
 ### Prisma
 
 ```powershell
-npm run prisma -- generate
-npm run prisma -- db push
-npm run prisma -- db seed
+npm run prisma -- generate --schema apps/api/prisma/schema.prisma
+npm run prisma -- db push --schema apps/api/prisma/schema.prisma
+npm run seed:demo
 ```
 
 For a migration-driven workflow:
 
 ```powershell
-npm run prisma -- migrate dev --name agroloop_init
-npm run prisma -- db seed
+npm run prisma -- migrate dev --name agroloop_init --schema apps/api/prisma/schema.prisma
+npm run seed:demo
 ```
 
 ## Environment

@@ -78,17 +78,7 @@ function roles(...allowed: string[]) {
 }
 
 function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunction) {
-  const token = req.cookies?.accessToken;
-  if (token) {
-    try {
-      req.user = jwt.verify(token, accessSecret) as { id: string; role: string };
-      return next();
-    } catch {
-      // Continue as the demo hub session below.
-    }
-  }
-  req.user = { id: "demo-hub-user", role: "HUB_OPERATOR" };
-  next();
+  return auth(req, _res, next);
 }
 
 async function audit(actorId: string | null, action: string, entity: string, entityId: string, before: unknown, after: unknown) {
@@ -165,22 +155,11 @@ app.use("/api/docs", swaggerUi.serve, swaggerUi.setup(openApi));
 app.get("/health", (_req, res) => res.json({ status: "ok", service: "agroloop-api" }));
 app.get("/api/health", (_req, res) => res.json({ status: "ok", service: "agroloop-api", deployment: "vercel" }));
 
-const demoAccounts: Record<string, { password: string; id: string; role: "FARMER" | "HUB_OPERATOR" | "INDUSTRIAL_BUYER" | "ADMIN"; name: string }> = {
-  "admin@agroloop.local": { password: "AgroLoop123!", id: "demo-admin", role: "ADMIN", name: "AgroLoop Admin" },
-  "farmer1@agroloop.local": { password: "AgroLoop123!", id: "demo-farmer-1", role: "FARMER", name: "Farmer 1" },
-  "farmer2@agroloop.local": { password: "AgroLoop123!", id: "demo-farmer-2", role: "FARMER", name: "Farmer 2" },
-  "farmer3@agroloop.local": { password: "AgroLoop123!", id: "demo-farmer-3", role: "FARMER", name: "Farmer 3" },
-  "hub1@agroloop.local": { password: "AgroLoop123!", id: "demo-hub-1", role: "HUB_OPERATOR", name: "AgroLoop Hub 1" },
-  "hub2@agroloop.local": { password: "AgroLoop123!", id: "demo-hub-2", role: "HUB_OPERATOR", name: "AgroLoop Hub 2" },
-  "buyer1@agroloop.local": { password: "AgroLoop123!", id: "demo-buyer-1", role: "INDUSTRIAL_BUYER", name: "Raipur Sponge Works" },
-  "buyer2@agroloop.local": { password: "AgroLoop123!", id: "demo-buyer-2", role: "INDUSTRIAL_BUYER", name: "Central Steel Re-rollers" },
-};
-
 const registerSchema = z.object({
   email: z.string().email(),
   phone: z.string().optional(),
   password: z.string().min(8),
-  role: z.enum(["FARMER", "HUB_OPERATOR", "INDUSTRIAL_BUYER"]),
+  role: z.enum(["FARMER", "INDUSTRIAL_BUYER"]),
 });
 app.post("/api/v1/auth/register", authLimiter, async (req, res) => {
   const parsed = registerSchema.safeParse(req.body);
@@ -203,60 +182,32 @@ app.post("/api/v1/auth/register", authLimiter, async (req, res) => {
 app.post("/api/v1/auth/login", authLimiter, async (req, res) => {
   const parsed = z.object({ email: z.string().email(), password: z.string().min(1) }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid login");
-  const demo = demoAccounts[parsed.data.email];
-  if (demo && demo.password === parsed.data.password) {
-    try {
-      const accessToken = jwt.sign({ id: demo.id, role: demo.role }, accessSecret, { expiresIn: "15m" });
-      const refreshToken = jwt.sign({ id: demo.id }, refreshSecret, { expiresIn: "7d" });
-      cookie(res, "accessToken", accessToken, 15 * 60 * 1000);
-      cookie(res, "refreshToken", refreshToken, 7 * 24 * 60 * 60 * 1000);
-      return res.json({ user: { id: demo.id, email: parsed.data.email, role: demo.role } });
-    } catch (caught) {
-      return error(res, 500, "AUTH_SETUP_ERROR", "Demo login configuration is invalid", String(caught));
-    }
-  }
-  let authenticatedId: string;
-  let authenticatedRole: string;
-  let authenticatedEmail = parsed.data.email;
+  let user;
   try {
-    const user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
-    if (user && await bcrypt.compare(parsed.data.password, user.passwordHash)) {
-      authenticatedId = user.id;
-      authenticatedRole = user.role;
-    } else {
-      throw new Error("INVALID_DATABASE_USER");
-    }
+    user = await prisma.user.findUnique({ where: { email: parsed.data.email } });
   } catch {
-    const demo = demoAccounts[parsed.data.email];
-    if (!demo || demo.password !== parsed.data.password)
-      return error(res, 401, "INVALID_CREDENTIALS", "Invalid email or password");
-    authenticatedId = demo.id;
-    authenticatedRole = demo.role;
+    return error(res, 503, "AUTH_UNAVAILABLE", "Authentication is temporarily unavailable");
   }
-  const accessToken = jwt.sign({ id: authenticatedId!, role: authenticatedRole }, accessSecret, { expiresIn: "15m" });
-  const refreshToken = jwt.sign({ id: authenticatedId! }, refreshSecret, { expiresIn: "7d" });
+  if (!user || user.deletedAt || !(await bcrypt.compare(parsed.data.password, user.passwordHash)))
+    return error(res, 401, "INVALID_CREDENTIALS", "Invalid email or password");
+  if (user.email?.endsWith("@agroloop.demo") && process.env.NODE_ENV === "production" && process.env.DEMO_MODE !== "true")
+    return error(res, 401, "DEMO_DISABLED", "Demo accounts are disabled");
+  const accessToken = jwt.sign({ id: user.id, role: user.role }, accessSecret, { expiresIn: "15m" });
+  const refreshToken = jwt.sign({ id: user.id }, refreshSecret, { expiresIn: "7d" });
   try {
-    await prisma.user.update({ where: { id: authenticatedId! }, data: { refreshToken } });
+    await prisma.user.update({ where: { id: user.id }, data: { refreshToken } });
   } catch {
-    // Demo accounts remain usable when PostgreSQL is unavailable.
+    return error(res, 503, "AUTH_UNAVAILABLE", "Could not create a session");
   }
   cookie(res, "accessToken", accessToken, 15 * 60 * 1000);
   cookie(res, "refreshToken", refreshToken, 7 * 24 * 60 * 60 * 1000);
-  res.json({ user: { id: authenticatedId!, email: authenticatedEmail, role: authenticatedRole } });
+  res.json({ user: { id: user.id, email: user.email, role: user.role } });
 });
 app.post("/api/v1/auth/refresh", async (req, res) => {
   try {
     const payload = jwt.verify(req.cookies?.refreshToken, refreshSecret) as { id: string };
-    if (String(payload.id).startsWith("demo-")) {
-      const accountEntry = Object.values(demoAccounts).find(account => account.id === payload.id);
-      if (accountEntry) {
-        const accessToken = jwt.sign({ id: payload.id, role: accountEntry.role }, accessSecret, { expiresIn: "15m" });
-        cookie(res, "accessToken", accessToken, 15 * 60 * 1000);
-        return res.json({ ok: true });
-      }
-    }
     const user = await prisma.user.findUnique({ where: { id: payload.id } });
-    if (!user) return error(res, 401, "INVALID_TOKEN", "Session expired");
+    if (!user || user.deletedAt) return error(res, 401, "INVALID_TOKEN", "Session expired");
     const accessToken = jwt.sign({ id: user.id, role: user.role }, accessSecret, { expiresIn: "15m" });
     cookie(res, "accessToken", accessToken, 15 * 60 * 1000);
     res.json({ ok: true });
@@ -281,19 +232,16 @@ app.post("/api/v1/auth/verify-otp", auth, async (req: AuthedRequest, res) => {
   res.json({ verified: true });
 });
 app.get("/api/v1/auth/me", auth, async (req: AuthedRequest, res) => {
-  if (String(req.user!.id).startsWith("demo-")) {
-    const matchingEntry = Object.entries(demoAccounts).find(([, account]) => account.id === req.user!.id);
-    const [email, account] = matchingEntry ?? ["demo@agroloop.local", { id: req.user!.id, role: req.user!.role, name: "AgroLoop Demo" }];
-    return res.json({ id: account.id, email, role: account.role, name: account.name, verified: "VERIFIED" });
-  }
   try {
     const user = await prisma.user.findUnique({
       where: { id: req.user!.id },
       include: { farmerProfile: true, hubProfile: true, buyerProfile: true },
     });
-    return res.json(user);
+    if (!user || user.deletedAt) return error(res, 401, "INVALID_TOKEN", "Session expired");
+    const { id, email, role, verified, farmerProfile, hubProfile, buyerProfile } = user;
+    return res.json({ id, email, role, verified, farmerProfile, hubProfile, buyerProfile });
   } catch {
-    return res.json({ id: req.user!.id, role: req.user!.role, verified: "VERIFIED" });
+    return error(res, 503, "AUTH_UNAVAILABLE", "Could not load the current user");
   }
 });
 
@@ -332,48 +280,74 @@ app.get("/api/v1/public/lots/:code", async (req, res) => {
   try {
     const lot = await prisma.productLot.findUnique({
       where: { code: String(req.params.code) },
-      include: { batch: { include: { inputs: { include: { intake: { include: { listing: { include: { farmer: { include: { user: true } } } } } } } }, qualityTests: true } }, hub: true, orders: { include: { buyer: true, events: true } } },
+      include: { batch: { include: { inputs: { include: { intake: { include: { listing: true } } } }, qualityTests: true } }, hub: { select: { name: true } } },
     });
     if (!lot) return error(res, 404, "NOT_FOUND", "Lot not found");
-    return res.json(lot);
+    return res.json({ ...lot, batch: { ...lot.batch, inputs: lot.batch.inputs.map(input => ({ id: input.id, intake: { weighedKg: input.intake.weighedKg, listing: { locationText: input.intake.listing.locationText } } })) }, orders: [] });
   } catch {
-    const code = String(req.params.code);
-    const fallbackLots: Record<string, { quantityKg: number; hhvKcalKg: number | null; grade: string; productType: string; provenance: string }> = {
-      "LOT-AGL-001": { quantityKg: 1230, hhvKcalKg: 5820, grade: "A", productType: "BIO_COAL", provenance: "PROPOSAL_REPORTED" },
-      "LOT-AGL-002": { quantityKg: 980, hhvKcalKg: 5650, grade: "A", productType: "BIO_COAL", provenance: "PROPOSAL_REPORTED" },
-      "LOT-AGL-004": { quantityKg: 1450, hhvKcalKg: 6180, grade: "A", productType: "BIO_COAL", provenance: "PROPOSAL_REPORTED" },
-      "LOT-AGL-005": { quantityKg: 1120, hhvKcalKg: 6350, grade: "A", productType: "BIO_COAL", provenance: "PROPOSAL_REPORTED" },
-      "LOT-AGL-006": { quantityKg: 1360, hhvKcalKg: 6480, grade: "A", productType: "BIO_COAL", provenance: "PROPOSAL_REPORTED" },
-      "LOT-AGL-007": { quantityKg: 760, hhvKcalKg: 5400, grade: "B", productType: "BIO_COAL", provenance: "MODELLED" },
-      "LOT-AGL-008": { quantityKg: 840, hhvKcalKg: 5200, grade: "B", productType: "BIO_COAL", provenance: "MODELLED" },
-      "LOT-AGL-009": { quantityKg: 920, hhvKcalKg: 5100, grade: "B", productType: "BIO_COAL", provenance: "MODELLED" },
-      "LOT-AGL-010": { quantityKg: 610, hhvKcalKg: 4850, grade: "C", productType: "BIO_COAL", provenance: "MODELLED" },
-      "LOT-AGL-011": { quantityKg: 580, hhvKcalKg: 4950, grade: "C", productType: "BIO_COAL", provenance: "MODELLED" },
-      "LOT-PA-001": { quantityKg: 210, hhvKcalKg: null, grade: "A", productType: "PYROLIGNEOUS_ACID", provenance: "PROPOSAL_REPORTED" },
-      "LOT-PA-002": { quantityKg: 185, hhvKcalKg: null, grade: "A", productType: "PYROLIGNEOUS_ACID", provenance: "MODELLED" },
-    };
-    const fallback = fallbackLots[code];
-    if (!fallback) return error(res, 404, "NOT_FOUND", "Lot not found");
-    return res.json({
-      code,
-      productType: fallback.productType,
-      quantityKg: fallback.quantityKg,
-      hhvKcalKg: fallback.hhvKcalKg,
-      grade: fallback.grade,
-      provenance: fallback.provenance,
-      hub: { name: "AgroLoop Demo Hub" },
-      batch: {
-        code: "AGL-DEMO-001",
-        inputs: [{ id: "demo-farmer-lot", intake: { weighedKg: 3900, listing: { locationText: "Dharsiwa, Raipur" } } }],
-        qualityTests: [{ id: "demo-quality", hhvKcalKg: code === "LOT-AGL-001" ? 5820 : code === "LOT-AGL-002" ? 5650 : 5400, grade: code === "LOT-AGL-003" ? "B" : "A", provenance: "PROPOSAL_REPORTED" }],
-      },
-      orders: [],
-    });
+    return error(res, 503, "DATABASE_UNAVAILABLE", "Lot traceability is unavailable");
   }
 });
 
+function authorizePortalApi(req: AuthedRequest, res: Response, next: NextFunction) {
+  const role = req.user?.role;
+  const path = req.path;
+  const method = req.method;
+  const isRead = method === "GET";
+  let allowed: string[];
+  if (path.startsWith("/admin/")) {
+    allowed = ["ADMIN"];
+  } else if (path === "/farmer/profile") {
+    allowed = isRead ? ["FARMER", "HUB_OPERATOR", "ADMIN"] : ["FARMER", "ADMIN"];
+  } else if (path === "/farmer/listings") {
+    allowed = isRead ? ["FARMER", "HUB_OPERATOR", "ADMIN"] : ["FARMER", "ADMIN"];
+  } else if (/^\/farmer\/listings\/[^/]+\/pickup$/.test(path)) {
+    allowed = ["FARMER"];
+  } else if (path.startsWith("/farmer/")) {
+    allowed = ["FARMER", "HUB_OPERATOR", "ADMIN"];
+  } else if (path === "/buyer/orders") {
+    allowed = isRead ? ["INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"] : ["HUB_OPERATOR", "ADMIN"];
+  } else if (path === "/buyer/profile") {
+    allowed = isRead ? ["INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"] : ["INDUSTRIAL_BUYER", "ADMIN"];
+  } else if (path === "/buyer/enquiries") {
+    allowed = ["INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"];
+  } else if (path.startsWith("/buyer/")) {
+    allowed = ["INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"];
+  } else if (path === "/marketplace/lots") {
+    allowed = ["INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"];
+  } else if (path.startsWith("/procurement/purchases")) {
+    allowed = isRead ? ["FARMER", "HUB_OPERATOR", "ADMIN"] : ["HUB_OPERATOR", "ADMIN"];
+  } else if (path.startsWith("/procurement/")) {
+    allowed = ["HUB_OPERATOR", "ADMIN"];
+  } else if (path.startsWith("/sales/customers")) {
+    allowed = ["HUB_OPERATOR", "ADMIN"];
+  } else if (path === "/sales" || /^\/sales\/[^/]+\/invoice$/.test(path)) {
+    allowed = isRead ? ["INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"] : ["HUB_OPERATOR", "ADMIN"];
+  } else if (path.startsWith("/sales/")) {
+    allowed = ["HUB_OPERATOR", "ADMIN"];
+  } else if (path.startsWith("/hub/") || path.startsWith("/batches") || path.startsWith("/inventory") || path.startsWith("/reports/") || path.startsWith("/carbon/") || path.startsWith("/orders/")) {
+    allowed = ["HUB_OPERATOR", "ADMIN"];
+  } else {
+    allowed = ["HUB_OPERATOR", "ADMIN"];
+  }
+  return role && allowed.includes(role)
+    ? next()
+    : error(res, 403, "FORBIDDEN", "Not authorised for this resource");
+}
+
+app.use("/api/v1", auth, authorizePortalApi);
+
+app.get("/api/v1/farmer/profiles", roles("HUB_OPERATOR", "ADMIN"), async (_req, res) => {
+  const profiles = await prisma.farmerProfile.findMany({
+    where: { deletedAt: null },
+    select: { id: true, name: true, village: true, district: true, state: true, fpoName: true },
+    orderBy: { name: "asc" },
+  });
+  res.json(profiles);
+});
+
 app.get("/api/v1/farmer/profile", optionalAuth, async (req: AuthedRequest, res) => {
-  const profile = await prisma.farmerProfile.findUnique({ where: { userId: req.user!.role === "ADMIN" ? String(req.query.userId) : req.user!.id } });
+  const profile = await prisma.farmerProfile.findUnique({ where: { userId: req.user!.role === "FARMER" ? req.user!.id : String(req.query.userId ?? "") } });
   res.json(profile);
 });
 app.put("/api/v1/farmer/profile", optionalAuth, async (req: AuthedRequest, res) => {
@@ -386,7 +360,7 @@ app.put("/api/v1/farmer/profile", optionalAuth, async (req: AuthedRequest, res) 
 app.get("/api/v1/farmer/listings", optionalAuth, async (req: AuthedRequest, res) => {
   const profile = await prisma.farmerProfile.findUnique({ where: { userId: req.user!.id } });
   const listings = await prisma.residueListing.findMany({
-    where: req.user!.role === "ADMIN" ? {} : { farmerId: profile?.id },
+    where: req.user!.role === "FARMER" ? { farmerId: profile?.id ?? "__missing_farmer__" } : { deletedAt: null },
     include: { residueType: true, pickupRequests: true, intakes: true },
     orderBy: { createdAt: "desc" },
   });
@@ -501,7 +475,7 @@ app.post("/api/v1/batches/:id/lot", optionalAuth, upload.single("report"), async
   await prisma.productLot.update({ where: { id: lot.id }, data: { qrPayload: lot.code } });
   res.status(201).json(lot);
 });
-app.get("/api/v1/marketplace/lots", async (req, res) => {
+app.get("/api/v1/marketplace/lots", auth, roles("INDUSTRIAL_BUYER", "HUB_OPERATOR", "ADMIN"), async (req, res) => {
   const grade = typeof req.query.grade === "string" ? req.query.grade : undefined;
   const productType = typeof req.query.productType === "string" ? req.query.productType : undefined;
   const maxPrice = typeof req.query.maxPrice === "string" ? Number(req.query.maxPrice) : undefined;
@@ -516,30 +490,10 @@ app.get("/api/v1/marketplace/lots", async (req, res) => {
       include: { hub: true, batch: { include: { qualityTests: true } } },
       orderBy: { createdAt: "desc" },
     });
-    if (lots.length) return res.json(lots);
+    return res.json(lots);
   } catch {
-    // Use the reference demo lots below when PostgreSQL is unavailable.
+    return error(res, 503, "DATABASE_UNAVAILABLE", "Marketplace lots are unavailable");
   }
-  const demoLots = [
-    { id: "demo-lot-a-1", code: "LOT-AGL-001", productType: "BIO_COAL", quantityKg: 1230, pricePerT: 8500, hhvKcalKg: 5820, ashPct: 7.4, moisturePct: 6.2, grade: "A", published: true, provenance: "PROPOSAL_REPORTED" },
-    { id: "demo-lot-a-2", code: "LOT-AGL-002", productType: "BIO_COAL", quantityKg: 980, pricePerT: 8200, hhvKcalKg: 5650, ashPct: 8.1, moisturePct: 7.0, grade: "A", published: true, provenance: "PROPOSAL_REPORTED" },
-    { id: "demo-lot-a-3", code: "LOT-AGL-004", productType: "BIO_COAL", quantityKg: 1450, pricePerT: 8900, hhvKcalKg: 6180, ashPct: 6.8, moisturePct: 5.8, grade: "A", published: true, provenance: "PROPOSAL_REPORTED" },
-    { id: "demo-lot-a-4", code: "LOT-AGL-005", productType: "BIO_COAL", quantityKg: 1120, pricePerT: 8600, hhvKcalKg: 6350, ashPct: 7.0, moisturePct: 6.0, grade: "A", published: true, provenance: "PROPOSAL_REPORTED" },
-    { id: "demo-lot-a-5", code: "LOT-AGL-006", productType: "BIO_COAL", quantityKg: 1360, pricePerT: 8750, hhvKcalKg: 6480, ashPct: 6.5, moisturePct: 5.5, grade: "A", published: true, provenance: "PROPOSAL_REPORTED" },
-    { id: "demo-lot-b-1", code: "LOT-AGL-007", productType: "BIO_COAL", quantityKg: 760, pricePerT: 7800, hhvKcalKg: 5400, ashPct: 9.2, moisturePct: 8.1, grade: "B", published: true, provenance: "MODELLED" },
-    { id: "demo-lot-b-2", code: "LOT-AGL-008", productType: "BIO_COAL", quantityKg: 840, pricePerT: 7950, hhvKcalKg: 5200, ashPct: 9.8, moisturePct: 8.6, grade: "B", published: true, provenance: "MODELLED" },
-    { id: "demo-lot-b-3", code: "LOT-AGL-009", productType: "BIO_COAL", quantityKg: 920, pricePerT: 8050, hhvKcalKg: 5100, ashPct: 10.1, moisturePct: 9.0, grade: "B", published: true, provenance: "MODELLED" },
-    { id: "demo-lot-c-1", code: "LOT-AGL-010", productType: "BIO_COAL", quantityKg: 610, pricePerT: 7200, hhvKcalKg: 4850, ashPct: 11.4, moisturePct: 10.2, grade: "C", published: true, provenance: "MODELLED" },
-    { id: "demo-lot-c-2", code: "LOT-AGL-011", productType: "BIO_COAL", quantityKg: 580, pricePerT: 7350, hhvKcalKg: 4950, ashPct: 10.8, moisturePct: 9.8, grade: "C", published: true, provenance: "MODELLED" },
-    { id: "demo-lot-pa-1", code: "LOT-PA-001", productType: "PYROLIGNEOUS_ACID", quantityKg: 210, pricePerT: 12500, hhvKcalKg: null, ashPct: null, moisturePct: null, grade: "A", published: true, provenance: "PROPOSAL_REPORTED" },
-    { id: "demo-lot-pa-2", code: "LOT-PA-002", productType: "PYROLIGNEOUS_ACID", quantityKg: 185, pricePerT: 11800, hhvKcalKg: null, ashPct: null, moisturePct: null, grade: "A", published: true, provenance: "MODELLED" },
-  ];
-  const filtered = demoLots.filter(lot =>
-    (!grade || lot.grade === grade) &&
-    (!productType || lot.productType === productType) &&
-    (!Number.isFinite(maxPrice) || lot.pricePerT <= maxPrice!)
-  );
-  res.json(filtered);
 });
 
 app.put("/api/v1/buyer/profile", optionalAuth, async (req: AuthedRequest, res) => {
@@ -551,8 +505,6 @@ app.post("/api/v1/buyer/enquiries", optionalAuth, async (req: AuthedRequest, res
   const parsed = z.object({ lotCode: z.string(), message: z.string().min(5) }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid enquiry");
   if (!parsed.data.lotCode) return error(res, 400, "VALIDATION_ERROR", "Lot code is required");
-  if (String(req.user?.id).startsWith("demo-"))
-    return res.status(201).json({ id: `demo-enquiry-${Date.now()}`, lotCode: parsed.data.lotCode, status: "RFQ", demo: true });
   const buyer = await prisma.buyerProfile.findUnique({ where: { userId: req.user!.id } });
   const lot = await prisma.productLot.findUnique({ where: { code: parsed.data.lotCode } });
   if (!buyer || !lot) return error(res, 404, "NOT_FOUND", "Buyer or lot not found");
@@ -562,19 +514,15 @@ app.post("/api/v1/buyer/enquiries", optionalAuth, async (req: AuthedRequest, res
 app.get("/api/v1/buyer/orders", optionalAuth, async (req: AuthedRequest, res) => {
   try {
     const buyer = await prisma.buyerProfile.findUnique({ where: { userId: req.user!.id } });
-    return res.json(await prisma.order.findMany({ where: req.user!.role === "ADMIN" ? {} : { buyerId: buyer?.id }, include: { lot: true, events: true }, orderBy: { createdAt: "desc" } }));
+    const where = req.user!.role === "INDUSTRIAL_BUYER" ? { buyerId: buyer?.id ?? "__missing_buyer__" } : {};
+    return res.json(await prisma.order.findMany({ where, include: { lot: true, events: true }, orderBy: { createdAt: "desc" } }));
   } catch {
-    return res.json([
-      { id: "demo-order-1", lot: { code: "LOT-AGL-001" }, status: "QUOTED", events: [] },
-      { id: "demo-order-2", lot: { code: "LOT-AGL-004" }, status: "DISPATCHED", events: [] },
-    ]);
+    return error(res, 503, "DATABASE_UNAVAILABLE", "Buyer orders are unavailable");
   }
 });
 app.post("/api/v1/orders/:id/status", optionalAuth, async (req: AuthedRequest, res) => {
   const parsed = z.object({ status: z.enum(["QUOTED", "ORDERED", "DISPATCHED", "DELIVERED", "ACCEPTED", "CANCELLED"]), quotedPricePerT: z.number().optional(), receivedKg: z.number().optional(), qualityRemarks: z.string().optional() }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid order status");
-  if (String(req.params.id).startsWith("demo-"))
-    return res.json({ id: String(req.params.id), status: parsed.data.status, demo: true });
   const order = await prisma.order.findUnique({ where: { id: String(req.params.id) } });
   if (!order) return error(res, 404, "NOT_FOUND", "Order not found");
   const allowed: Record<string, string[]> = { RFQ: ["QUOTED", "CANCELLED"], QUOTED: ["ORDERED", "CANCELLED"], ORDERED: ["DISPATCHED", "CANCELLED"], DISPATCHED: ["DELIVERED", "CANCELLED"], DELIVERED: ["ACCEPTED"] };
@@ -596,19 +544,14 @@ app.get("/api/v1/admin/analytics", optionalAuth, async (_req, res) => {
     ]);
     return res.json({ users, hubs, residueDivertedT: listings._sum.quantityT ?? 0, bioCoalProducedKg: batches._sum.outputBioCoalKg ?? 0, lotInventoryKg: lots._sum.quantityKg ?? 0, orders });
   } catch {
-    return res.json({ users: 4, hubs: 2, residueDivertedT: 71.6, bioCoalProducedKg: 12300, lotInventoryKg: 2890, orders: 10 });
+    return error(res, 503, "DATABASE_UNAVAILABLE", "Analytics are unavailable");
   }
 });
 app.get("/api/v1/admin/users", optionalAuth, async (_req, res) => {
   try {
     return res.json(await prisma.user.findMany({ include: { farmerProfile: true, hubProfile: true, buyerProfile: true }, orderBy: { createdAt: "desc" } }));
   } catch {
-    return res.json([
-      { id: "demo-admin", email: "admin@agroloop.local", role: "ADMIN", verified: "VERIFIED" },
-      { id: "demo-hub-1", email: "hub1@agroloop.local", role: "HUB_OPERATOR", verified: "VERIFIED" },
-      { id: "demo-farmer-1", email: "farmer1@agroloop.local", role: "FARMER", verified: "VERIFIED", farmerProfile: { id: "demo-farmer-profile-1", name: "Farmer 1" } },
-      { id: "demo-buyer-1", email: "buyer1@agroloop.local", role: "INDUSTRIAL_BUYER", verified: "VERIFIED" },
-    ]);
+    return error(res, 503, "DATABASE_UNAVAILABLE", "Users are unavailable");
   }
 });
 app.post("/api/v1/admin/users/:id/verify", optionalAuth, async (req: AuthedRequest, res) => {
@@ -655,38 +598,7 @@ app.put("/api/v1/admin/settings", auth, roles("ADMIN"), async (req: AuthedReques
 app.get("/api/v1/procurement/purchases", optionalAuth, roles("HUB_OPERATOR", "ADMIN", "FARMER"), async (req: AuthedRequest, res) => {
   const page = Number(req.query.page ?? 1);
   const limit = Math.min(Number(req.query.limit ?? 20), 100);
-  if (String(req.user?.id).startsWith("demo-")) {
-    const residues = ["Paddy straw", "Rice husk", "Sugarcane bagasse", "Arhar/gram stalks", "Corn cobs"];
-    const farmers = ["Farmer 1", "Farmer 2", "Farmer 3"];
-    const rows = Array.from({ length: 25 }, (_, i) => {
-      const gross = 280000 + (i % 7) * 17500;
-      const paid = i % 5 === 0 ? 0 : i % 4 === 0 ? Math.round(gross / 2) : gross;
-      return {
-        id: `demo-purchase-${i + 1}`,
-        purchaseNo: `PUR-2026-${String(123 + i).padStart(6, "0")}`,
-        purchaseDate: new Date(2026, 10, 1 + (i % 21)).toISOString(),
-        farmerNameSnapshot: farmers[i % farmers.length],
-        residueType: { name: residues[i % residues.length] },
-        payableWeightKg: 2450 + (i % 7) * 150,
-        netPayablePaisa: gross,
-        amountPaidPaisa: paid,
-        balanceDuePaisa: gross - paid,
-        paymentStatus: paid === 0 ? "PENDING" : paid === gross ? "PAID" : "PARTIAL",
-        status: "CONFIRMED",
-      };
-    });
-    const amountPaisa = rows.reduce((sum, row) => sum + row.netPayablePaisa, 0);
-    const paidPaisa = rows.reduce((sum, row) => sum + row.amountPaidPaisa, 0);
-    const duePaisa = rows.reduce((sum, row) => sum + row.balanceDuePaisa, 0);
-    const tonnes = rows.reduce((sum, row) => sum + row.payableWeightKg, 0) / 1000;
-    return res.json({ rows: rows.slice((page - 1) * limit, page * limit), page, limit, total: rows.length, totals: { tonnes, amountPaisa, paidPaisa, duePaisa } });
-  }
   const where: any = {};
-  if (req.user!.role === "HUB_OPERATOR") {
-    const hub = await prisma.hubProfile.findUnique({ where: { userId: req.user!.id } });
-    if (!hub) return res.json({ rows: [], page, limit, total: 0, totals: { tonnes: 0, amountPaisa: 0, paidPaisa: 0, duePaisa: 0 } });
-    where.hubId = hub.id;
-  }
   if (req.user!.role === "FARMER") {
     const farmer = await prisma.farmerProfile.findUnique({ where: { userId: req.user!.id } });
     if (!farmer) return res.json({ rows: [], page, limit, total: 0, totals: { tonnes: 0, amountPaisa: 0, paidPaisa: 0, duePaisa: 0 } });
@@ -694,7 +606,7 @@ app.get("/api/v1/procurement/purchases", optionalAuth, roles("HUB_OPERATOR", "AD
   }
   if (typeof req.query.paymentStatus === "string") where.paymentStatus = req.query.paymentStatus;
   if (typeof req.query.residueTypeId === "string") where.residueTypeId = req.query.residueTypeId;
-  if (typeof req.query.farmerId === "string") where.farmerId = req.query.farmerId;
+  if (req.user!.role !== "FARMER" && typeof req.query.farmerId === "string") where.farmerId = req.query.farmerId;
   if (typeof req.query.search === "string" && req.query.search) {
     where.OR = [
       { purchaseNo: { contains: req.query.search, mode: "insensitive" } },
@@ -736,21 +648,6 @@ app.post("/api/v1/procurement/purchases", optionalAuth, roles("HUB_OPERATOR", "A
     remarks: z.string().optional(),
   }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid purchase", parsed.error.flatten());
-  if (String(req.user?.id).startsWith("demo-")) {
-    const gross = parsed.data.grossWeightKg - parsed.data.tareWeightKg;
-    const moistureDeduction = parsed.data.moisturePct > 15 ? gross * (parsed.data.moisturePct - 15) / 100 : 0;
-    const payable = gross - moistureDeduction;
-    return res.status(201).json({
-      id: `demo-purchase-${Date.now()}`,
-      purchaseNo: `PUR-2026-${String(Date.now()).slice(-6)}`,
-      status: "DRAFT",
-      paymentStatus: "PENDING",
-      netWeightKg: gross,
-      moistureDeductionKg: moistureDeduction,
-      payableWeightKg: payable,
-      demo: true,
-    });
-  }
   const hub = req.user!.role === "ADMIN" ? await prisma.hubProfile.findFirst() : await prisma.hubProfile.findUnique({ where: { userId: req.user!.id } });
   if (!hub) return error(res, 400, "PROFILE_REQUIRED", "Create a hub profile first");
   let listing = parsed.data.listingId ? await prisma.residueListing.findUnique({ where: { id: parsed.data.listingId }, include: { farmer: true, residueType: true } }) : null;
@@ -818,8 +715,6 @@ app.post("/api/v1/procurement/purchases", optionalAuth, roles("HUB_OPERATOR", "A
 });
 
 app.post("/api/v1/procurement/purchases/:id/confirm", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) => {
-  if (String(req.params.id).startsWith("demo-") || String(req.user?.id).startsWith("demo-"))
-    return res.json({ id: req.params.id, status: "CONFIRMED", paymentStatus: "PENDING", demo: true });
   const result = await prisma.$transaction(async tx => {
     const purchase = await tx.purchase.findUnique({ where: { id: String(req.params.id) } });
     if (!purchase) throw new Error("NOT_FOUND");
@@ -849,10 +744,6 @@ app.get("/api/v1/procurement/purchases/:id", auth, roles("HUB_OPERATOR", "ADMIN"
     const farmer = await prisma.farmerProfile.findUnique({ where: { userId: req.user!.id } });
     if (purchase.farmerId !== farmer?.id) return error(res, 403, "FORBIDDEN", "Not your purchase");
   }
-  if (req.user!.role === "HUB_OPERATOR") {
-    const hub = await prisma.hubProfile.findUnique({ where: { userId: req.user!.id } });
-    if (purchase.hubId !== hub?.id) return error(res, 403, "FORBIDDEN", "Not your hub");
-  }
   res.json(purchase);
 });
 
@@ -860,8 +751,6 @@ app.post("/api/v1/procurement/purchases/:id/payments", optionalAuth, roles("HUB_
   const parsed = z.object({ amount: z.number().positive(), paidAt: z.coerce.date().optional(), method: z.enum(["CASH", "UPI", "BANK", "CHEQUE"]), referenceNo: z.string().optional() }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid payment");
   const amountPaisa = rupeesToPaisa(parsed.data.amount);
-  if (String(req.params.id).startsWith("demo-") || String(req.user?.id).startsWith("demo-"))
-    return res.status(201).json({ id: req.params.id, amountPaisa, paymentStatus: "PARTIAL", mockMarker: "record-keeping only, no real gateway", demo: true });
   const purchase = await prisma.purchase.findUnique({ where: { id: String(req.params.id) } });
   if (!purchase) return error(res, 404, "NOT_FOUND", "Purchase not found");
   if (purchase.status !== "CONFIRMED") return error(res, 409, "INVALID_STATUS", "Purchase must be confirmed");
@@ -880,8 +769,6 @@ app.post("/api/v1/procurement/purchases/:id/payments", optionalAuth, roles("HUB_
 app.post("/api/v1/sales/:id/cancel", auth, roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) => {
   const parsed = z.object({ reason: z.string().min(5) }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Cancellation reason required");
-  if (String(req.params.id).startsWith("demo-"))
-    return res.json({ id: req.params.id, status: "CANCELLED", cancellationReason: parsed.data.reason, demo: true });
   const sale = await prisma.sale.findUnique({ where: { id: String(req.params.id) }, include: { items: true } });
   if (!sale) return error(res, 404, "NOT_FOUND", "Sale not found");
   if (sale.status === "CANCELLED") return error(res, 409, "INVALID_STATUS", "Sale already cancelled");
@@ -926,21 +813,6 @@ app.get("/api/v1/sales/:id/invoice", auth, roles("HUB_OPERATOR", "ADMIN", "INDUS
 
 app.get("/api/v1/inventory", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) => {
   let hubId: string | undefined;
-  if (String(req.user?.id).startsWith("demo-")) {
-    return res.json({
-      residue: [
-        { residueTypeId: "demo-rice-husk", name: "Rice husk", quantityKg: 18500 },
-        { residueTypeId: "demo-paddy", name: "Paddy straw", quantityKg: 24350 },
-        { residueTypeId: "demo-bagasse", name: "Sugarcane bagasse", quantityKg: 12800 },
-      ],
-      productLots: [
-        { lotId: "demo-lot-1", code: "LOT-AGL-001", quantityKg: 1230 },
-        { lotId: "demo-lot-2", code: "LOT-AGL-004", quantityKg: 1450 },
-        { lotId: "demo-lot-3", code: "LOT-PA-001", quantityKg: 210 },
-      ],
-      movements: [],
-    });
-  }
   if (req.user!.role === "HUB_OPERATOR") {
     const hub = await prisma.hubProfile.findUnique({ where: { userId: req.user!.id } });
     if (!hub) return res.json({ residue: [], productLots: [], movements: [] });
@@ -967,8 +839,6 @@ app.get("/api/v1/inventory", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async
 });
 
 app.get("/api/v1/reports/mass-balance", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) => {
-  if (String(req.user?.id).startsWith("demo-"))
-    return res.json({ residuePurchasedKg: 55650, residueConsumedKg: 39000, bioCoalProducedKg: 12300, bioCoalSoldKg: 8100, yieldPct: 31.54, unexplainedLossKg: 26700, anomaly: false, demo: true });
   const hubId = req.user!.role === "HUB_OPERATOR"
     ? (await prisma.hubProfile.findUnique({ where: { userId: req.user!.id } }))?.id
     : typeof req.query.hubId === "string" ? req.query.hubId : undefined;
@@ -991,8 +861,6 @@ app.get("/api/v1/reports/mass-balance", optionalAuth, roles("HUB_OPERATOR", "ADM
 });
 
 app.get("/api/v1/reports/profit", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) => {
-  if (String(req.user?.id).startsWith("demo-"))
-    return res.json({ label: "Management estimate", salesRevenuePaisa: 42000000, purchaseCostPaisa: 31000000, grossMarginPaisa: 11000000, grossMarginPerTonnePaisa: 1358024, demo: true });
   const hubId = req.user!.role === "HUB_OPERATOR"
     ? (await prisma.hubProfile.findUnique({ where: { userId: req.user!.id } }))?.id
     : typeof req.query.hubId === "string" ? req.query.hubId : undefined;
@@ -1009,8 +877,6 @@ app.get("/api/v1/reports/profit", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), 
 });
 
 app.get("/api/v1/reports/ageing", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) => {
-  if (String(req.user?.id).startsWith("demo-"))
-    return res.json({ buckets: { "0-30": 8500000, "31-60": 6200000, "61-90": 3100000, "90+": 1800000 }, invoices: [], demo: true });
   const sales = await prisma.sale.findMany({ where: { status: "CONFIRMED", balanceDuePaisa: { gt: 0 } }, include: { customer: true }, orderBy: { dueDate: "asc" } });
   const now = new Date();
   const buckets = { "0-30": 0, "31-60": 0, "61-90": 0, "90+": 0 };
@@ -1100,83 +966,42 @@ app.get("/api/v1/procurement/purchases/:id/receipt", optionalAuth, roles("HUB_OP
     paymentStatus: string;
   } | null = null;
 
-  if (String(req.params.id).startsWith("demo-purchase-")) {
-    const index = Number(String(req.params.id).replace("demo-purchase-", "")) - 1;
-    const residues = ["Paddy straw", "Rice husk", "Sugarcane bagasse", "Arhar/gram stalks", "Corn cobs"];
-    const farmers = ["Farmer 1", "Farmer 2", "Farmer 3"];
-    const villages = ["Dharsiwa", "Abhanpur", "Kharora"];
-    const grossWeightKg = 2800 + (Math.max(index, 0) % 7) * 175;
-    const tareWeightKg = 300 + (Math.max(index, 0) % 3) * 25;
-    const netWeightKg = grossWeightKg - tareWeightKg;
-    const moisturePct = 12 + (Math.max(index, 0) % 9);
-    const moistureDeductionKg = moisturePct > 15 ? netWeightKg * (moisturePct - 15) / 100 : 0;
-    const payableWeightKg = netWeightKg - moistureDeductionKg;
-    const ratePerTonnePaisa = (1800 + (Math.max(index, 0) % 5) * 100) * 100;
-    const grossAmountPaisa = Math.round(payableWeightKg / 1000 * ratePerTonnePaisa);
-    const transportCostPaisa = (Math.max(index, 0) % 4) * 50000;
-    const loadingCostPaisa = 30000;
-    const netPayablePaisa = grossAmountPaisa + transportCostPaisa + loadingCostPaisa;
-    const amountPaidPaisa = Math.max(index, 0) % 5 === 0 ? 0 : Math.max(index, 0) % 4 === 0 ? Math.round(netPayablePaisa / 2) : netPayablePaisa;
-    purchaseData = {
-      purchaseNo: `PUR-2026-${String(123 + Math.max(index, 0)).padStart(6, "0")}`,
-      purchaseDate: new Date(2026, 10, 1 + (Math.max(index, 0) % 21)),
-      hubName: "AgroLoop Hub 1",
-      farmerName: farmers[Math.max(index, 0) % farmers.length],
-      village: villages[Math.max(index, 0) % villages.length],
-      district: "Raipur",
-      residueName: residues[Math.max(index, 0) % residues.length],
-      grossWeightKg,
-      tareWeightKg,
-      netWeightKg,
-      moisturePct,
-      impurityPct: 2 + (Math.max(index, 0) % 5),
-      moistureDeductionKg,
-      payableWeightKg,
-      ratePerTonnePaisa,
-      grossAmountPaisa,
-      deductionsPaisa: 0,
-      transportCostPaisa,
-      loadingCostPaisa,
-      taxAmountPaisa: 0,
-      netPayablePaisa,
-      amountPaidPaisa,
-      balanceDuePaisa: netPayablePaisa - amountPaidPaisa,
-      paymentStatus: amountPaidPaisa === 0 ? "PENDING" : amountPaidPaisa === netPayablePaisa ? "PAID" : "PARTIAL",
-    };
-  } else {
-    try {
-      const purchase = await prisma.purchase.findUnique({ where: { id: String(req.params.id) }, include: { farmer: true, residueType: true, hub: true } });
-      if (purchase) {
-        purchaseData = {
-          purchaseNo: purchase.purchaseNo,
-          purchaseDate: purchase.purchaseDate,
-          hubName: purchase.hub.name,
-          farmerName: purchase.farmerNameSnapshot,
-          village: purchase.farmerVillageSnapshot,
-          district: purchase.farmerDistrictSnapshot,
-          residueName: purchase.residueType.name,
-          grossWeightKg: Number(purchase.grossWeightKg),
-          tareWeightKg: Number(purchase.tareWeightKg),
-          netWeightKg: Number(purchase.netWeightKg),
-          moisturePct: Number(purchase.moisturePct),
-          impurityPct: Number(purchase.impurityPct),
-          moistureDeductionKg: Number(purchase.moistureDeductionKg),
-          payableWeightKg: Number(purchase.payableWeightKg),
-          ratePerTonnePaisa: purchase.ratePerTonnePaisa,
-          grossAmountPaisa: purchase.grossAmountPaisa,
-          deductionsPaisa: purchase.deductionsPaisa,
-          transportCostPaisa: purchase.transportCostPaisa,
-          loadingCostPaisa: purchase.loadingCostPaisa,
-          taxAmountPaisa: purchase.taxAmountPaisa,
-          netPayablePaisa: purchase.netPayablePaisa,
-          amountPaidPaisa: purchase.amountPaidPaisa,
-          balanceDuePaisa: purchase.balanceDuePaisa,
-          paymentStatus: purchase.paymentStatus,
-        };
+  try {
+    const purchase = await prisma.purchase.findUnique({ where: { id: String(req.params.id) }, include: { farmer: true, residueType: true, hub: true } });
+    if (purchase) {
+      if (req.user!.role === "FARMER") {
+        const farmer = await prisma.farmerProfile.findUnique({ where: { userId: req.user!.id } });
+        if (purchase.farmerId !== farmer?.id) return error(res, 403, "FORBIDDEN", "Not your purchase");
       }
-    } catch {
-      return error(res, 503, "DATABASE_UNAVAILABLE", "Receipt is unavailable while PostgreSQL is disconnected");
+      purchaseData = {
+        purchaseNo: purchase.purchaseNo,
+        purchaseDate: purchase.purchaseDate,
+        hubName: purchase.hub.name,
+        farmerName: purchase.farmerNameSnapshot,
+        village: purchase.farmerVillageSnapshot,
+        district: purchase.farmerDistrictSnapshot,
+        residueName: purchase.residueType.name,
+        grossWeightKg: Number(purchase.grossWeightKg),
+        tareWeightKg: Number(purchase.tareWeightKg),
+        netWeightKg: Number(purchase.netWeightKg),
+        moisturePct: Number(purchase.moisturePct),
+        impurityPct: Number(purchase.impurityPct),
+        moistureDeductionKg: Number(purchase.moistureDeductionKg),
+        payableWeightKg: Number(purchase.payableWeightKg),
+        ratePerTonnePaisa: purchase.ratePerTonnePaisa,
+        grossAmountPaisa: purchase.grossAmountPaisa,
+        deductionsPaisa: purchase.deductionsPaisa,
+        transportCostPaisa: purchase.transportCostPaisa,
+        loadingCostPaisa: purchase.loadingCostPaisa,
+        taxAmountPaisa: purchase.taxAmountPaisa,
+        netPayablePaisa: purchase.netPayablePaisa,
+        amountPaidPaisa: purchase.amountPaidPaisa,
+        balanceDuePaisa: purchase.balanceDuePaisa,
+        paymentStatus: purchase.paymentStatus,
+      };
     }
+  } catch {
+    return error(res, 503, "DATABASE_UNAVAILABLE", "Receipt is unavailable while PostgreSQL is disconnected");
   }
   if (!purchaseData) return error(res, 404, "NOT_FOUND", "Purchase not found");
 
@@ -1262,14 +1087,10 @@ app.get("/api/v1/procurement/purchases/:id/receipt", optionalAuth, roles("HUB_OP
 app.get("/api/v1/sales/customers", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (_req: AuthedRequest, res) => {
   try {
     const rows = await prisma.customer.findMany({ where: { deletedAt: null }, include: { sales: true }, orderBy: { name: "asc" } });
-    if (rows.length) return res.json(rows);
-  } catch {}
-  return res.json([
-    { id: "demo-customer-1", name: "Raipur Sponge Works", industryType: "sponge iron", creditTermsDays: 30, creditLimitPaisa: 100000000, status: "ACTIVE" },
-    { id: "demo-customer-2", name: "Central Steel Re-rollers", industryType: "steel re-rolling", creditTermsDays: 45, creditLimitPaisa: 100000000, status: "ACTIVE" },
-    { id: "demo-customer-3", name: "Naya Cement Works", industryType: "cement", creditTermsDays: 30, creditLimitPaisa: 75000000, status: "ACTIVE" },
-    { id: "demo-customer-4", name: "Chhattisgarh Captive Power", industryType: "captive power", creditTermsDays: 45, creditLimitPaisa: 125000000, status: "ACTIVE" },
-  ]);
+    return res.json(rows);
+  } catch {
+    return error(res, 503, "DATABASE_UNAVAILABLE", "Customers are unavailable");
+  }
 });
 app.post("/api/v1/sales/customers", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) => {
   const parsed = z.object({
@@ -1287,7 +1108,6 @@ app.post("/api/v1/sales/customers", optionalAuth, roles("HUB_OPERATOR", "ADMIN")
     notes: z.string().optional(),
   }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid customer", parsed.error.flatten());
-  if (String(req.user?.id).startsWith("demo-")) return res.status(201).json({ id: `demo-customer-${Date.now()}`, ...parsed.data, demo: true });
   const customer = await prisma.customer.create({ data: { ...parsed.data, creditLimitPaisa: rupeesToPaisa(parsed.data.creditLimit) } });
   await audit(req.user!.id, "CREATE", "Customer", customer.id, null, customer);
   res.status(201).json(customer);
@@ -1305,42 +1125,7 @@ app.get("/api/v1/sales/customers/:id", auth, roles("HUB_OPERATOR", "ADMIN"), asy
 app.get("/api/v1/sales", optionalAuth, roles("HUB_OPERATOR", "ADMIN", "INDUSTRIAL_BUYER"), async (req: AuthedRequest, res) => {
   const page = Number(req.query.page ?? 1);
   const limit = Math.min(Number(req.query.limit ?? 20), 100);
-  if (String(req.user?.id).startsWith("demo-")) {
-    const customers = ["Raipur Sponge Works", "Central Steel Re-rollers", "Naya Cement Works", "Chhattisgarh Captive Power"];
-    const rows = Array.from({ length: 10 }, (_, i) => {
-      const totalPaisa = (840000 + i * 125000);
-      const paidPaisa = i === 3 || i === 8 ? 0 : i === 7 ? Math.round(totalPaisa / 2) : totalPaisa;
-      return {
-        id: `demo-sale-${i + 1}`,
-        saleNo: `SAL-2026-${String(45 + i).padStart(6, "0")}`,
-        saleDate: new Date(2026, 9, 1 + i * 2).toISOString(),
-        customer: { name: customers[i % customers.length] },
-        totalAmountPaisa: totalPaisa,
-        amountPaidPaisa: paidPaisa,
-        balanceDuePaisa: totalPaisa - paidPaisa,
-        paymentStatus: paidPaisa === 0 ? "UNPAID" : paidPaisa === totalPaisa ? "PAID" : "PARTIAL",
-        deliveryStatus: i === 6 ? "DISPUTED" : i < 5 ? "ACCEPTED" : "DELIVERED",
-        status: "CONFIRMED",
-      };
-    });
-    return res.json({
-      rows,
-      page,
-      limit,
-      total: rows.length,
-      totals: {
-        amountPaisa: rows.reduce((sum, row) => sum + row.totalAmountPaisa, 0),
-        paidPaisa: rows.reduce((sum, row) => sum + row.amountPaidPaisa, 0),
-        duePaisa: rows.reduce((sum, row) => sum + row.balanceDuePaisa, 0),
-      },
-    });
-  }
   const where: any = {};
-  if (req.user!.role === "HUB_OPERATOR") {
-    const hub = await prisma.hubProfile.findUnique({ where: { userId: req.user!.id } });
-    if (!hub) return res.json({ rows: [], page, limit, total: 0, totals: { quantityKg: 0, amountPaisa: 0, paidPaisa: 0, duePaisa: 0 } });
-    where.hubId = hub.id;
-  }
   if (req.user!.role === "INDUSTRIAL_BUYER") {
     const buyer = await prisma.buyerProfile.findUnique({ where: { userId: req.user!.id }, include: { customer: true } });
     if (!buyer?.customer) return res.json({ rows: [], page, limit, total: 0, totals: { quantityKg: 0, amountPaisa: 0, paidPaisa: 0, duePaisa: 0 } });
@@ -1348,7 +1133,7 @@ app.get("/api/v1/sales", optionalAuth, roles("HUB_OPERATOR", "ADMIN", "INDUSTRIA
   }
   if (typeof req.query.paymentStatus === "string") where.paymentStatus = req.query.paymentStatus;
   if (typeof req.query.deliveryStatus === "string") where.deliveryStatus = req.query.deliveryStatus;
-  if (typeof req.query.customerId === "string") where.customerId = req.query.customerId;
+  if (req.user!.role !== "INDUSTRIAL_BUYER" && typeof req.query.customerId === "string") where.customerId = req.query.customerId;
   if (typeof req.query.productType === "string") where.items = { some: { lot: { productType: req.query.productType } } };
   const [rows, total] = await Promise.all([
     prisma.sale.findMany({ where, include: { customer: true, hub: true, items: { include: { lot: true } }, payments: true, order: true }, orderBy: { saleDate: "desc" }, skip: (page - 1) * limit, take: limit }),
@@ -1372,11 +1157,6 @@ app.post("/api/v1/sales", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (r
     items: z.array(z.object({ lotId: z.string(), quantity: z.number().positive(), unit: z.enum(["kg", "L"]), ratePerTonne: z.number().positive() })).min(1),
   }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid sale", parsed.error.flatten());
-  if (String(req.user?.id).startsWith("demo-")) {
-    const subtotalPaisa = parsed.data.items.reduce((sum, item) => sum + Math.round(item.quantity / 1000 * rupeesToPaisa(item.ratePerTonne)), 0);
-    const gst = saleCalculations({ subtotalPaisa, discountPaisa: rupeesToPaisa(parsed.data.discount), gstPercent: parsed.data.gstPercent, freightPaisa: rupeesToPaisa(parsed.data.freight), otherChargesPaisa: rupeesToPaisa(parsed.data.otherCharges) });
-    return res.status(201).json({ id: `demo-sale-${Date.now()}`, saleNo: `SAL-2026-${String(Date.now()).slice(-6)}`, status: "DRAFT", ...gst, balanceDuePaisa: gst.totalAmountPaisa, demo: true });
-  }
   const hub = req.user!.role === "ADMIN" ? await prisma.hubProfile.findFirst() : await prisma.hubProfile.findUnique({ where: { userId: req.user!.id } });
   if (!hub) return error(res, 400, "PROFILE_REQUIRED", "Create a hub profile first");
   const customer = await prisma.customer.findUnique({ where: { id: parsed.data.customerId } });
@@ -1439,8 +1219,6 @@ app.post("/api/v1/sales", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (r
 });
 
 app.post("/api/v1/sales/:id/confirm", optionalAuth, roles("HUB_OPERATOR", "ADMIN"), async (req: AuthedRequest, res) => {
-  if (String(req.params.id).startsWith("demo-") || String(req.user?.id).startsWith("demo-"))
-    return res.json({ id: req.params.id, status: "CONFIRMED", deliveryStatus: "PLANNED", demo: true });
   const saleId = String(req.params.id);
   try {
     const sale = await prisma.$transaction(async tx => {
@@ -1481,8 +1259,6 @@ app.post("/api/v1/sales/:id/delivery", optionalAuth, roles("HUB_OPERATOR", "ADMI
     rejectionReason: z.string().optional(),
   }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid delivery");
-  if (String(req.params.id).startsWith("demo-") || String(req.user?.id).startsWith("demo-"))
-    return res.json({ id: req.params.id, deliveryStatus: parsed.data.status, demo: true });
   const sale = await prisma.sale.findUnique({ where: { id: String(req.params.id) } });
   if (!sale) return error(res, 404, "NOT_FOUND", "Sale not found");
   if (sale.status !== "CONFIRMED") return error(res, 409, "INVALID_STATUS", "Sale must be confirmed");
@@ -1508,8 +1284,6 @@ app.post("/api/v1/sales/:id/payments", optionalAuth, roles("HUB_OPERATOR", "ADMI
   const parsed = z.object({ amount: z.number().positive(), paidAt: z.coerce.date().optional(), method: z.enum(["CASH", "UPI", "BANK", "CHEQUE"]), referenceNo: z.string().optional() }).safeParse(req.body);
   if (!parsed.success) return error(res, 400, "VALIDATION_ERROR", "Invalid payment");
   const amountPaisa = rupeesToPaisa(parsed.data.amount);
-  if (String(req.params.id).startsWith("demo-") || String(req.user?.id).startsWith("demo-"))
-    return res.status(201).json({ id: req.params.id, amountPaisa, paymentStatus: "PARTIAL", mockMarker: "record-keeping only, no real gateway", demo: true });
   const sale = await prisma.sale.findUnique({ where: { id: String(req.params.id) } });
   if (!sale) return error(res, 404, "NOT_FOUND", "Sale not found");
   if (sale.status !== "CONFIRMED") return error(res, 409, "INVALID_STATUS", "Sale must be confirmed");
@@ -1545,6 +1319,13 @@ app.post("/api/v1/carbon/batch/:batchId/estimate", auth, roles("ADMIN", "HUB_OPE
 
 app.use((caught: unknown, _req: Request, res: Response, _next: NextFunction) => {
   logger.error(caught);
+  const code = caught && typeof caught === "object"
+    ? ("code" in caught ? caught.code : "errorCode" in caught ? caught.errorCode : undefined)
+    : undefined;
+  const initializationFailure = caught instanceof Error && caught.name === "PrismaClientInitializationError";
+  if (initializationFailure || ["P1000", "P1001", "P1002", "P1003", "P1008", "P1010", "P1011", "P1017", "P2024"].includes(String(code))) {
+    return error(res, 503, "DATABASE_UNAVAILABLE", "Database is unavailable; check the connection and migrations");
+  }
   return error(res, 500, "INTERNAL_ERROR", "An unexpected error occurred");
 });
 

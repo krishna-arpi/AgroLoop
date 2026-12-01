@@ -110,21 +110,22 @@ AgroLoop can support:
 
 ## Role and access model
 
-The application starts on the public AgroLoop home page. Research, materials,
-marketplace, farmer, buyer, procurement, sales, inventory and reporting features are
-directly accessible without a login gate.
+The application starts on the public AgroLoop home page. Login and registration are
+public; research, materials, marketplace, farmer, buyer, procurement, sales,
+inventory and reporting portals require authentication and role authorization.
 
 | Role | Primary access |
 |---|---|
-| PUBLIC | Research, residue/material benchmarks, marketplace and lot lookup |
-| FARMER | Own profile, residue offers/listings, nearest hubs and own purchases |
-| HUB_OPERATOR | Own hub, intake, procurement, batches, quality, sales, inventory and reports |
-| INDUSTRIAL_BUYER | Own company profile, RFQs, orders and purchase/sales records |
-| ADMIN | Cross-hub users, data, audit, analytics and configurable settings |
+| PUBLIC | Landing, login, registration and public lot lookup |
+| FARMER | Research, materials (read-only), own residue offers/listings, nearest hubs and own purchases/receipts |
+| INDUSTRIAL_BUYER | Research, materials (read-only), marketplace, own RFQs/orders/invoices and balance |
+| HUB_OPERATOR | All farmer and buyer workflows and data, plus hub, procurement, sales, inventory and reports |
+| ADMIN | All hub-operator access, users, settings, reference data and audit log |
 
-Hub procurement, sales and inventory routes require an authenticated hub or admin.
-Farmer and buyer routes use ownership checks. Admin routes are restricted to admin
-users.
+The API enforces the same role matrix as the frontend. Farmer purchases, buyer orders
+and buyer sales are scoped to the logged-in account. Farmer accounts cannot access
+customer or margin data; buyer accounts cannot access procurement records. Admin
+routes are restricted to admins.
 
 ## User-facing modules
 
@@ -209,7 +210,7 @@ Requirements:
 ```powershell
 Copy-Item .env.example .env
 npm install
-npm run prisma -- generate
+npm run prisma -- generate --schema apps/api/prisma/schema.prisma
 npm run dev
 ```
 
@@ -235,8 +236,8 @@ Do not include `/api/v1`; the frontend adds that prefix.
 ### PostgreSQL setup
 
 ```powershell
-npm run prisma -- db push
-npm run prisma -- db seed
+npm run prisma -- db push --schema apps/api/prisma/schema.prisma
+npm run seed:demo
 ```
 
 Docker startup:
@@ -247,16 +248,35 @@ docker compose up --build
 
 ## Demo accounts
 
-Password for all demo accounts: `AgroLoop123!`
+Seed or reset the idempotent demo data with:
+
+```powershell
+npm run seed:demo
+```
+
+The guided demo accounts are:
 
 | Role | Email |
 |---|---|
-| Admin | `admin@agroloop.local` |
-| Hub operator | `hub1@agroloop.local` |
-| Farmer | `farmer1@agroloop.local` |
-| Buyer | `buyer1@agroloop.local` |
+| Hub operator | `hub@agroloop.demo` |
+| Farmer | `farmer@agroloop.demo` |
+| Industrial buyer | `buyer@agroloop.demo` |
+| Admin | `admin@agroloop.demo` |
 
-Additional seeded roles include `farmer2`, `farmer3`, `hub2` and `buyer2`.
+| Role | Password |
+|---|---|
+| Hub operator | `Hub@12345` |
+| Farmer | `Farmer@12345` |
+| Industrial buyer | `Buyer@12345` |
+| Admin | `Admin@12345` |
+
+The farmer account includes four sample listings and three purchases, including a
+partially paid purchase. The buyer account represents a steel plant and includes two
+orders, a delivered invoice and an outstanding balance. Passwords are bcrypt-hashed
+in the database. The login page's one-click demo panel is enabled by
+`VITE_DEMO_MODE=true` (default in `.env.example` for local development); set it to
+`false` in production. Demo-account authentication is also disabled in production
+unless the API environment explicitly sets `DEMO_MODE=true`.
 
 ## Main routes
 

@@ -1,7 +1,14 @@
 import request from "supertest";
 import { describe, expect, it } from "vitest";
+import jwt from "jsonwebtoken";
 import { app } from "./index.js";
 import { purchaseCalculations, saleCalculations } from "./index.js";
+
+function roleCookie(role: string) {
+  const secret = process.env.JWT_ACCESS_SECRET ?? "agroloop-development-access-secret";
+  const token = jwt.sign({ id: `demo-test-${role.toLowerCase()}`, role }, secret, { expiresIn: "15m" });
+  return `accessToken=${token}`;
+}
 
 describe("API health", () => {
   it("reports service health", async () => {
@@ -11,30 +18,50 @@ describe("API health", () => {
   });
 });
 
-describe("Demo authentication", () => {
-  it("logs in a hub demo account without a database", async () => {
-    const response = await request(app).post("/api/v1/auth/login").send({
-      email: "hub1@agroloop.local",
-      password: "AgroLoop123!",
-    });
-    expect(response.status).toBe(200);
-    expect(response.body.user.role).toBe("HUB_OPERATOR");
+describe("API authentication", () => {
+  it("rejects unauthenticated access to protected portal APIs", async () => {
+    const response = await request(app).get("/api/v1/admin/users");
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe("UNAUTHENTICATED");
   });
 
-  it("returns the procurement demo ledger", async () => {
-    const login = await request(app).post("/api/v1/auth/login").send({
-      email: "hub1@agroloop.local",
-      password: "AgroLoop123!",
-    });
-    expect(login.status).toBe(200);
-  });
-
-  it("generates a PDF purchase receipt for a demo purchase", async () => {
+  it("rejects unauthenticated access to farmer receipts", async () => {
     const response = await request(app).get("/api/v1/procurement/purchases/demo-purchase-1/receipt");
-    expect(response.status).toBe(200);
-    expect(response.headers["content-type"]).toContain("application/pdf");
-    expect(response.headers["content-disposition"]).toContain("PUR-2026-000123-receipt.pdf");
+    expect(response.status).toBe(401);
   });
+});
+
+describe("Role-based API access", () => {
+  const allowedEndpoints = [
+    { role: "FARMER", path: "/api/v1/procurement/purchases" },
+    { role: "INDUSTRIAL_BUYER", path: "/api/v1/marketplace/lots" },
+    { role: "HUB_OPERATOR", path: "/api/v1/inventory" },
+    { role: "ADMIN", path: "/api/v1/admin/users" },
+  ];
+
+  for (const endpoint of allowedEndpoints) {
+    it(`allows ${endpoint.role} access to its permitted API`, async () => {
+      const response = await request(app).get(endpoint.path).set("Cookie", roleCookie(endpoint.role));
+      expect([200, 503]).toContain(response.status);
+      if (response.status === 503) {
+        expect(response.body.error.code).toBe("DATABASE_UNAVAILABLE");
+      }
+    });
+  }
+
+  const forbiddenEndpoints = [
+    { role: "FARMER", path: "/api/v1/sales" },
+    { role: "INDUSTRIAL_BUYER", path: "/api/v1/procurement/purchases" },
+    { role: "HUB_OPERATOR", path: "/api/v1/admin/users" },
+  ];
+
+  for (const endpoint of forbiddenEndpoints) {
+    it(`returns 403 when ${endpoint.role} requests a forbidden API`, async () => {
+      const response = await request(app).get(endpoint.path).set("Cookie", roleCookie(endpoint.role));
+      expect(response.status).toBe(403);
+      expect(response.body.error.message).toBe("Not authorised for this resource");
+    });
+  }
 });
 
 describe("Ledger calculations", () => {

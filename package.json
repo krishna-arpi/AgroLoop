@@ -15,7 +15,8 @@
     "format": "prettier --write .",
     "test": "npm run test -w apps/api",
     "test:e2e": "playwright test",
-    "prisma": "npx prisma --schema apps/api/prisma/schema.prisma",
+    "prisma": "npx prisma",
+    "seed:demo": "npm run db:seed -w apps/api",
     "prepare": "node scripts/prepare.mjs"
   },
   "devDependencies": {

@@ -5,6 +5,12 @@ const prisma = new PrismaClient();
 
 async function main() {
   const passwordHash = await bcrypt.hash("AgroLoop123!", 10);
+  const [demoHubHash, demoFarmerHash, demoBuyerHash, demoAdminHash] = await Promise.all([
+    bcrypt.hash("Hub@12345", 10),
+    bcrypt.hash("Farmer@12345", 10),
+    bcrypt.hash("Buyer@12345", 10),
+    bcrypt.hash("Admin@12345", 10),
+  ]);
   const admin = await prisma.user.upsert({
     where: { email: "admin@agroloop.local" },
     update: {},
@@ -141,14 +147,54 @@ async function main() {
     });
   }
 
+  const demoAdmin = await prisma.user.upsert({
+    where: { email: "admin@agroloop.demo" },
+    update: { passwordHash: demoAdminHash, role: UserRole.ADMIN, verified: "VERIFIED" },
+    create: { email: "admin@agroloop.demo", passwordHash: demoAdminHash, role: UserRole.ADMIN, verified: "VERIFIED" },
+  });
+  const demoHub = await prisma.user.upsert({
+    where: { email: "hub@agroloop.demo" },
+    update: { passwordHash: demoHubHash, role: UserRole.HUB_OPERATOR, verified: "VERIFIED" },
+    create: { email: "hub@agroloop.demo", passwordHash: demoHubHash, role: UserRole.HUB_OPERATOR, verified: "VERIFIED" },
+  });
+  const demoHubProfile = await prisma.hubProfile.upsert({
+    where: { userId: demoHub.id },
+    update: { name: "AgroLoop Demonstration Hub", village: "Dharsiwa", district: "Raipur", state: "Chhattisgarh", latitude: 21.26, longitude: 81.66, capacityTpd: 5, approved: true },
+    create: { userId: demoHub.id, name: "AgroLoop Demonstration Hub", village: "Dharsiwa", district: "Raipur", state: "Chhattisgarh", latitude: 21.26, longitude: 81.66, capacityTpd: 5, approved: true },
+  });
+  const demoFarmer = await prisma.user.upsert({
+    where: { email: "farmer@agroloop.demo" },
+    update: { passwordHash: demoFarmerHash, role: UserRole.FARMER, verified: "VERIFIED" },
+    create: { email: "farmer@agroloop.demo", passwordHash: demoFarmerHash, role: UserRole.FARMER, verified: "VERIFIED" },
+  });
+  const demoFarmerProfile = await prisma.farmerProfile.upsert({
+    where: { userId: demoFarmer.id },
+    update: { name: "Anita Sahu", village: "Dharsiwa", district: "Raipur", state: "Chhattisgarh", landArea: 4.5, fpoName: "Dharsiwa Kisan FPO", latitude: 21.27, longitude: 81.65 },
+    create: { userId: demoFarmer.id, name: "Anita Sahu", village: "Dharsiwa", district: "Raipur", state: "Chhattisgarh", landArea: 4.5, fpoName: "Dharsiwa Kisan FPO", latitude: 21.27, longitude: 81.65 },
+  });
+  const demoBuyer = await prisma.user.upsert({
+    where: { email: "buyer@agroloop.demo" },
+    update: { passwordHash: demoBuyerHash, role: UserRole.INDUSTRIAL_BUYER, verified: "VERIFIED" },
+    create: { email: "buyer@agroloop.demo", passwordHash: demoBuyerHash, role: UserRole.INDUSTRIAL_BUYER, verified: "VERIFIED" },
+  });
+  const demoBuyerProfile = await prisma.buyerProfile.upsert({
+    where: { userId: demoBuyer.id },
+    update: { companyName: "Raipur Integrated Steel Ltd.", industryType: "steel plant", minHhv: 5800, maxAsh: 8, maxMoisture: 12 },
+    create: { userId: demoBuyer.id, companyName: "Raipur Integrated Steel Ltd.", industryType: "steel plant", minHhv: 5800, maxAsh: 8, maxMoisture: 12 },
+  });
+  const demoCustomer = await prisma.customer.upsert({
+    where: { id: "guided-demo-customer" },
+    update: { buyerProfileId: demoBuyerProfile.id, name: "Raipur Integrated Steel Ltd.", industryType: "steel plant", email: "buyer@agroloop.demo", state: "Chhattisgarh", creditTermsDays: 30, creditLimitPaisa: 250000000, status: "ACTIVE" },
+    create: { id: "guided-demo-customer", buyerProfileId: demoBuyerProfile.id, name: "Raipur Integrated Steel Ltd.", industryType: "steel plant", email: "buyer@agroloop.demo", state: "Chhattisgarh", creditTermsDays: 30, creditLimitPaisa: 250000000, status: "ACTIVE" },
+  });
+
   const paddy = await prisma.residueType.findUniqueOrThrow({ where: { name: "Paddy straw" } });
-  const firstFarmer = await prisma.farmerProfile.findFirstOrThrow();
   const listing = await prisma.residueListing.upsert({
     where: { id: "demo-listing-1" },
-    update: {},
+    update: { farmerId: demoFarmerProfile.id, residueTypeId: paddy.id, quantityT: 4, status: ListingStatus.WEIGHED },
     create: {
       id: "demo-listing-1",
-      farmerId: firstFarmer.id,
+      farmerId: demoFarmerProfile.id,
       residueTypeId: paddy.id,
       quantityT: 4,
       moisturePct: 12,
@@ -160,16 +206,26 @@ async function main() {
     },
   });
 
-  const hubProfile = await prisma.hubProfile.findFirstOrThrow();
+  const hubProfile = demoHubProfile;
   await prisma.intakeRecord.upsert({
     where: { id: "demo-intake-1" },
-    update: {},
+    update: { listingId: listing.id, hubId: hubProfile.id, weighedKg: 3900, moisturePct: 12 },
     create: { id: "demo-intake-1", listingId: listing.id, hubId: hubProfile.id, weighedKg: 3900, moisturePct: 12 },
   });
 
   const batch = await prisma.batch.upsert({
     where: { code: "AGL-DEMO-001" },
-    update: {},
+    update: {
+      hubId: hubProfile.id,
+      status: BatchStatus.VERIFIED,
+      peakTemperatureC: 430,
+      autothermalTempC: 280,
+      residenceMin: 45,
+      inputKg: 3900,
+      outputBioCoalKg: 1230,
+      pyroligneousAcidL: 82,
+      charYieldPct: 31.54,
+    },
     create: {
       code: "AGL-DEMO-001",
       hubId: hubProfile.id,
@@ -186,7 +242,19 @@ async function main() {
 
   await prisma.qualityTest.upsert({
     where: { id: "demo-quality-1" },
-    update: {},
+    update: {
+      batchId: batch.id,
+      hhvKcalKg: 5820,
+      moisturePct: 6.2,
+      ashPct: 7.4,
+      volatileMatterPct: 18,
+      fixedCarbonPct: 68,
+      alkaliIndex: 1.8,
+      chlorinePct: 0.12,
+      provenance: Provenance.PROPOSAL_REPORTED,
+      grade: "A",
+      testStandard: "Pending accredited lab verification",
+    },
     create: {
       id: "demo-quality-1",
       batchId: batch.id,
@@ -205,7 +273,19 @@ async function main() {
 
   await prisma.productLot.upsert({
     where: { code: "LOT-AGL-001" },
-    update: {},
+    update: {
+      batchId: batch.id,
+      hubId: hubProfile.id,
+      productType: "BIO_COAL",
+      quantityKg: 1230,
+      pricePerT: 8500,
+      hhvKcalKg: 5820,
+      ashPct: 7.4,
+      moisturePct: 6.2,
+      grade: "A",
+      published: true,
+      qrPayload: "LOT-AGL-001",
+    },
     create: {
       code: "LOT-AGL-001",
       batchId: batch.id,
@@ -325,7 +405,7 @@ async function main() {
   const fallbackHub = await prisma.hubProfile.findFirst();
   if (fallbackBatch && fallbackHub) {
     for (let i = 0; i < 10; i++) {
-      const lot = ledgerLots[i % Math.max(ledgerLots.length, 1)] ?? await prisma.productLot.upsert({
+      const lot = ledgerLots[i] ?? await prisma.productLot.upsert({
         where: { code: `LOT-SEED-${i + 1}` },
         update: {},
         create: { code: `LOT-SEED-${i + 1}`, batchId: fallbackBatch.id, hubId: fallbackHub.id, productType: i === 9 ? "PYROLIGNEOUS_ACID" : "BIO_COAL", quantityKg: 1500 - i * 50, pricePerT: 8000 + i * 100, hhvKcalKg: i === 9 ? null : 5800 + i * 25, grade: i % 4 === 0 ? "B" : "A", published: true, qrPayload: `LOT-SEED-${i + 1}` },
@@ -368,10 +448,214 @@ async function main() {
     }
   }
 
+  const demoListingSpecs = [
+    { id: "guided-demo-listing-listed", status: ListingStatus.LISTED, quantityT: 2.4 },
+    { id: "guided-demo-listing-accepted", status: ListingStatus.HUB_ACCEPTED, quantityT: 2.1 },
+    { id: "guided-demo-listing-collected", status: ListingStatus.COLLECTED, quantityT: 1.8 },
+    { id: "guided-demo-listing-paid", status: ListingStatus.PAID, quantityT: 2.7 },
+  ];
+  for (const [index, listingSpec] of demoListingSpecs.entries()) {
+    await prisma.residueListing.upsert({
+      where: { id: listingSpec.id },
+      update: { status: listingSpec.status, quantityT: listingSpec.quantityT },
+      create: {
+        id: listingSpec.id,
+        farmerId: demoFarmerProfile.id,
+        residueTypeId: paddy.id,
+        quantityT: listingSpec.quantityT,
+        moisturePct: 12 + index,
+        baleOrLoose: index % 2 === 0 ? "baled" : "loose",
+        locationText: "Dharsiwa, Raipur",
+        availableFrom: new Date("2026-01-01T00:00:00.000Z"),
+        availableTo: new Date("2026-12-31T23:59:59.000Z"),
+        status: listingSpec.status,
+      },
+    });
+  }
+
+  const demoPurchases = [
+    { listingId: "guided-demo-listing-collected", purchaseNo: "DEMO-PUR-2026-001", gross: 2000, tare: 200, paid: 360000 },
+    { listingId: "guided-demo-listing-accepted", purchaseNo: "DEMO-PUR-2026-002", gross: 2300, tare: 200, paid: 0 },
+    { listingId: "guided-demo-listing-paid", purchaseNo: "DEMO-PUR-2026-003", gross: 2800, tare: 100, paid: 200000 },
+  ];
+  for (const [index, item] of demoPurchases.entries()) {
+    const netWeight = item.gross - item.tare;
+    const netPayablePaisa = Math.round(netWeight / 1000 * 200000);
+    const balanceDuePaisa = netPayablePaisa - item.paid;
+    const purchase = await prisma.purchase.upsert({
+      where: { purchaseNo: item.purchaseNo },
+      update: { amountPaidPaisa: item.paid, balanceDuePaisa, paymentStatus: balanceDuePaisa === 0 ? "PAID" : item.paid === 0 ? "PENDING" : "PARTIAL" },
+      create: {
+        purchaseNo: item.purchaseNo,
+        purchaseDate: new Date(`2026-01-${String(index + 10).padStart(2, "0")}T00:00:00.000Z`),
+        hubId: demoHubProfile.id,
+        farmerId: demoFarmerProfile.id,
+        farmerNameSnapshot: demoFarmerProfile.name,
+        farmerPhoneSnapshot: "9876543210",
+        farmerVillageSnapshot: demoFarmerProfile.village,
+        farmerDistrictSnapshot: demoFarmerProfile.district,
+        fpoNameSnapshot: demoFarmerProfile.fpoName,
+        listingId: item.listingId,
+        residueTypeId: paddy.id,
+        form: index % 2 === 0 ? "baled" : "loose",
+        grade: "A",
+        grossWeightKg: item.gross,
+        tareWeightKg: item.tare,
+        netWeightKg: netWeight,
+        moisturePct: 12,
+        impurityPct: 0,
+        moistureDeductionKg: 0,
+        impurityDeductionKg: 0,
+        payableWeightKg: netWeight,
+        ratePerTonnePaisa: 200000,
+        grossAmountPaisa: netPayablePaisa,
+        deductionsPaisa: 0,
+        transportCostPaisa: 0,
+        loadingCostPaisa: 0,
+        taxAmountPaisa: 0,
+        netPayablePaisa,
+        amountPaidPaisa: item.paid,
+        balanceDuePaisa,
+        transportMode: "HUB_PICKUP",
+        distanceKm: 8,
+        paymentStatus: balanceDuePaisa === 0 ? "PAID" : item.paid === 0 ? "PENDING" : "PARTIAL",
+        status: "CONFIRMED",
+        createdById: demoHub.id,
+      },
+    });
+    await prisma.inventoryMovement.upsert({
+      where: { id: `guided-demo-purchase-movement-${index + 1}` },
+      update: {},
+      create: {
+        id: `guided-demo-purchase-movement-${index + 1}`,
+        hubId: demoHubProfile.id,
+        type: "PURCHASE_IN",
+        stockKind: "RESIDUE",
+        residueTypeId: paddy.id,
+        purchaseId: purchase.id,
+        quantityKg: netWeight,
+        referenceId: item.purchaseNo,
+        remarks: "Guided demo purchase inventory",
+      },
+    });
+    if (item.paid > 0) {
+      await prisma.purchasePayment.upsert({
+        where: { id: `guided-demo-payment-${index + 1}` },
+        update: { amountPaisa: item.paid },
+        create: {
+          id: `guided-demo-payment-${index + 1}`,
+          purchaseId: purchase.id,
+          amountPaisa: item.paid,
+          paidAt: new Date("2026-01-15T00:00:00.000Z"),
+          method: "BANK",
+          referenceNo: `DEMO-PAY-${index + 1}`,
+          createdById: demoHub.id,
+        },
+      });
+    }
+  }
+
+  const deliveredLot = await prisma.productLot.findUniqueOrThrow({ where: { code: "LOT-AGL-001" } });
+  const pendingLot = await prisma.productLot.upsert({
+    where: { code: "LOT-SEED-2" },
+    update: {},
+    create: {
+      code: "LOT-SEED-2",
+      batchId: batch.id,
+      hubId: hubProfile.id,
+      productType: "BIO_COAL",
+      quantityKg: 1450,
+      pricePerT: 8100,
+      hhvKcalKg: 5825,
+      grade: "A",
+      published: true,
+      qrPayload: "LOT-SEED-2",
+    },
+  });
+  const deliveredOrder = await prisma.order.upsert({
+    where: { id: "guided-demo-order-delivered" },
+    update: { buyerId: demoBuyerProfile.id, lotId: deliveredLot.id, quantityKg: 1000, status: OrderStatus.DELIVERED },
+    create: {
+      id: "guided-demo-order-delivered",
+      buyerId: demoBuyerProfile.id,
+      lotId: deliveredLot.id,
+      quantityKg: 1000,
+      status: OrderStatus.DELIVERED,
+      events: { create: [{ status: OrderStatus.ORDERED }, { status: OrderStatus.DISPATCHED }, { status: OrderStatus.DELIVERED }] },
+    },
+  });
+  await prisma.order.upsert({
+    where: { id: "guided-demo-order-pending" },
+    update: { buyerId: demoBuyerProfile.id, lotId: pendingLot.id, quantityKg: 500, status: OrderStatus.ORDERED },
+    create: {
+      id: "guided-demo-order-pending",
+      buyerId: demoBuyerProfile.id,
+      lotId: pendingLot.id,
+      quantityKg: 500,
+      status: OrderStatus.ORDERED,
+      events: { create: [{ status: OrderStatus.RFQ }, { status: OrderStatus.QUOTED }, { status: OrderStatus.ORDERED }] },
+    },
+  });
+  const subtotalPaisa = 850000;
+  const gstAmountPaisa = 42500;
+  const totalAmountPaisa = subtotalPaisa + gstAmountPaisa;
+  const buyerPaidPaisa = 400000;
+  const demoSale = await prisma.sale.upsert({
+    where: { saleNo: "DEMO-SAL-2026-001" },
+    update: { customerId: demoCustomer.id, orderId: deliveredOrder.id, balanceDuePaisa: totalAmountPaisa - buyerPaidPaisa },
+    create: {
+      saleNo: "DEMO-SAL-2026-001",
+      saleDate: new Date("2026-01-20T00:00:00.000Z"),
+      hubId: demoHubProfile.id,
+      customerId: demoCustomer.id,
+      orderId: deliveredOrder.id,
+      subtotalPaisa,
+      gstPercent: 5,
+      gstAmountPaisa,
+      totalAmountPaisa,
+      amountPaidPaisa: buyerPaidPaisa,
+      balanceDuePaisa: totalAmountPaisa - buyerPaidPaisa,
+      dueDate: new Date("2026-02-19T00:00:00.000Z"),
+      deliveredQuantity: 1000,
+      acceptedQuantity: 1000,
+      rejectedQuantity: 0,
+      deliveryStatus: "ACCEPTED",
+      paymentStatus: "PARTIAL",
+      status: "CONFIRMED",
+      createdById: demoAdmin.id,
+      items: {
+        create: {
+          lotId: deliveredLot.id,
+          lotCodeSnapshot: deliveredLot.code,
+          quantity: 1000,
+          unit: "kg",
+          ratePaisa: 850000,
+          gradeSnapshot: deliveredLot.grade ?? "A",
+          hhvSnapshot: deliveredLot.hhvKcalKg,
+          ashSnapshot: deliveredLot.ashPct,
+          amountPaisa: subtotalPaisa,
+        },
+      },
+    },
+  });
+  await prisma.salePayment.upsert({
+    where: { id: "guided-demo-sale-payment" },
+    update: { saleId: demoSale.id, amountPaisa: buyerPaidPaisa },
+    create: {
+      id: "guided-demo-sale-payment",
+      saleId: demoSale.id,
+      amountPaisa: buyerPaidPaisa,
+      paidAt: new Date("2026-01-21T00:00:00.000Z"),
+      method: "BANK",
+      referenceNo: "DEMO-SALE-PAY-1",
+      createdById: demoAdmin.id,
+    },
+  });
+
   await prisma.ledgerSetting.upsert({ where: { key: "MOISTURE_DEDUCTION_START_PCT" }, update: {}, create: { key: "MOISTURE_DEDUCTION_START_PCT", value: "15", description: "Deduct moisture above this percentage" } });
   await prisma.ledgerSetting.upsert({ where: { key: "GST_DEFAULT_PERCENT" }, update: {}, create: { key: "GST_DEFAULT_PERCENT", value: "5", description: "Default GST percentage" } });
 
-  console.log(`Seeded AgroLoop demo data. Admin: ${admin.email}`);
+  console.log(`Seeded AgroLoop demo data. Admin: ${admin.email}; guided accounts: ${demoAdmin.email}, ${demoHub.email}, ${demoFarmer.email}, ${demoBuyer.email}`);
 }
 
 main()
