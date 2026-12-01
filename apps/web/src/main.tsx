@@ -31,7 +31,7 @@ const hindiTranslations: Record<string, string> = {
   "Sales": "बिक्री",
   "Inventory": "भंडार",
   "Circular rural bioeconomy": "चक्रीय ग्रामीण जैव-अर्थव्यवस्था",
-  "Turning residue into industrial value": "कृषि अवशेषों को औद्योगिक मूल्य में बदलना",
+  "Turning Residue Into Industrial Value": "कृषि अवशेषों को औद्योगिक मूल्य में बदलना",
   "A traceable platform proposed for farmers, village processing hubs and industrial fuel buyers.": "किसानों, गांव के प्रसंस्करण केंद्रों और औद्योगिक ईंधन खरीदारों के लिए प्रस्तावित एक पता लगाने योग्य मंच।",
   "Explore the data": "आंकड़े देखें",
   "Read the research": "अनुसंधान पढ़ें",
@@ -658,7 +658,7 @@ function Home() {
         <img src="/images/hero-home.webp" alt="" width="1376" height="768" loading="eager" fetchpriority="high" />
       </picture>
       <div className="hero-overlay" />
-      <div className="hero-content"><p className="eyebrow">{t("Circular rural bioeconomy")}</p><h1>{t("Turning residue into industrial value")}</h1><p>{t("A traceable platform proposed for farmers, village processing hubs and industrial fuel buyers.")}</p><div className="hero-actions"><Link className="button" to="/login">{t("Sign in")}</Link><Link className="button secondary" to="/register">{t("Register")}</Link></div><small className="image-caption">{t("Illustrative image")}</small></div>
+      <div className="hero-content"><p className="eyebrow">{t("Circular rural bioeconomy")}</p><h1>{t("Turning Residue Into Industrial Value")}</h1><p>{t("A traceable platform proposed for farmers, village processing hubs and industrial fuel buyers.")}</p><div className="hero-actions"><Link className="button" to="/login">{t("Sign in")}</Link><Link className="button secondary" to="/register">{t("Register")}</Link></div><small className="image-caption">{t("Illustrative image")}</small></div>
     </section>
     <section className="home-stats" aria-label="Project reference targets"><article><span>🌡</span><strong>350–500°C</strong><small>{t("Calibration range")}</small></article><article><span>⚡</span><strong>&gt;5,800</strong><small>{t("kcal/kg target HHV")}</small></article><article><span>🏭</span><strong>5 TPD</strong><small>{t("Reference hub capacity")}</small></article></section>
     <section className="how-it-works"><p className="eyebrow">{t("From field to fuel")}</p><h2>{t("How it works")}</h2><ol>{steps.map(([icon, label], index) => <li key={label}><span aria-hidden="true">{icon}</span><small>0{index + 1}</small><strong>{t(label)}</strong></li>)}</ol></section>
